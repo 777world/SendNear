@@ -1,0 +1,28 @@
+name: Source checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: source-checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  engine:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Run locked Rust engine regression tests
+        run: cargo test --locked --manifest-path experiments/transfer-bench/Cargo.toml
+      - name: Build release engine
+        run: cargo build --release --locked --manifest-path experiments/transfer-bench/Cargo.toml
+      - name: Verify nested encrypted file transfers
+        run: python scripts/test_nested_batch_qa.py
+      - name: Check Python tooling syntax
+        run: python -m compileall -q scripts
