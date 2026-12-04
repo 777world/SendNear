@@ -10,14 +10,19 @@
   <img src="https://img.shields.io/badge/status-internal%20development-informational" alt="Internal development">
 </p>
 
-SendNear is an original local file-transfer project for Windows and Android, built around a shared Rust engine. Direct encrypted transfer without a required cloud service is the goal.
+SendNear is a local file-transfer application for Windows and Android, powered by a shared Rust engine. Files travel directly between nearby devices without a required cloud service.
 
-**Internal development snapshot, not a production release.** No installers, APKs, signing keys, toolchain binaries or local user data are included.
+**Internal development snapshot.** The source is under active development and is not a production release.
 
-- Native WinUI 3 desktop and Android Java interfaces, light and dark appearance, file/media/text selection, nearby discovery, QR identity inspection and explicit receiving approval.
-- Authenticated TLS 1.3, BLAKE3 integrity, bounded file manifests, no-overwrite publication and nested-path validation.
-- Separate TCP/QUIC, resume and persistent journal experiments; these are not all integrated into the normal app workflow.
+- Native WinUI 3 and Android interfaces with light and dark appearance, nearby discovery, QR authorization, file and folder selection, and transfer history.
+- Authenticated TLS 1.3, certificate-bound consent, BLAKE3 verification, bounded streaming, safe destination validation and no-overwrite publication.
+- Live transfer phases, cancellation, independent file verification, and native sharing integration.
+- Automated regression tests and locked dependency checks.
 
-[Build instructions](docs/BUILD.md) · [Verification](docs/VERIFICATION.md) · [Development handoff](AGENTS.md) · [Security](SECURITY.md) · [Product requirements](PRODUCT_ACCEPTANCE.md)
+## Verification
 
-Current internal versions: Windows 0.4.1 and Android 0.11. Competitive performance against LocalSend is a target, not a demonstrated result. No public release or open-source license has been selected.
+The current internal candidate passed 39 native regression tests, strict Rust static analysis, and 1 GiB and 2 GiB physical-device transfers in both directions with independent SHA-256 verification. These results do not constitute production certification.
+
+[Build instructions](docs/BUILD.md) · [Verification](docs/VERIFICATION.md) · [Development guide](AGENTS.md) · [Security](SECURITY.md) · [Product requirements](PRODUCT_ACCEPTANCE.md)
+
+Windows 0.4.1 · Android 0.11 (internal). Generated binaries, local signing keys, toolchains and user data are not included. No public release or open-source license has been selected.
