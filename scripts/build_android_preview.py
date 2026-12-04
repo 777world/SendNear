@@ -1,5 +1,7 @@
-"""Build a debug-only APK using the official installed Android SDK command-line tools."""
+"""Build an internal APK or a non-debuggable unsigned release candidate."""
 import os
+import argparse
+import xml.etree.ElementTree as ET
 import hashlib
 import json
 from pathlib import Path
@@ -17,7 +19,23 @@ JAR=SDK/"platforms/android-36/android.jar"
 def run(*args):
     subprocess.run([str(a) for a in args],check=True,env=ENV)
 def main():
+    global OUT
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--unsigned-release",action="store_true",help="Separate non-debuggable candidate; never use the internal debug key")
+    args=parser.parse_args()
     OUT.mkdir(exist_ok=True)
+    manifest=APP/"AndroidManifest.xml"
+    if args.unsigned_release:
+        OUT=OUT/"release-candidate"
+        OUT.mkdir(exist_ok=True)
+        tree=ET.parse(manifest)
+        ns="http://schemas.android.com/apk/res/android"
+        ET.register_namespace("android",ns)
+        tree.getroot().find("application").set("{"+ns+"}debuggable","false")
+        version="{"+ns+"}versionName"
+        tree.getroot().set(version,tree.getroot().get(version,"0").removesuffix("-internal")+"-rc")
+        manifest=OUT/"AndroidManifest.xml"
+        tree.write(manifest,encoding="utf-8",xml_declaration=True)
     classes=OUT/"classes"
     if classes.exists(): shutil.rmtree(classes)
     classes.mkdir()
@@ -36,7 +54,7 @@ def main():
     base=OUT/"base.apk"
     resources=OUT/"resources.zip"
     run(BT/"aapt2.exe","compile","--dir",APP/"res","-o",resources)
-    run(BT/"aapt2.exe","link","-I",JAR,"--manifest",APP/"AndroidManifest.xml","-o",base,resources)
+    run(BT/"aapt2.exe","link","-I",JAR,"--manifest",manifest,"-o",base,resources)
     with zipfile.ZipFile(base,"a",compression=zipfile.ZIP_DEFLATED) as z:
         for f in dex.glob("classes*.dex"):z.write(f,f.name)
         for f in (APP/"assets").rglob("*"):
@@ -48,6 +66,14 @@ def main():
             z.write(so,"lib/"+abi+"/libsendnear_engine.so")
     aligned=OUT/"aligned.apk"
     run(BT/"zipalign.exe","-f","-P","16","4",base,aligned)
+    if args.unsigned_release:
+        candidate=OUT/"SendNear-ReleaseCandidate-unsigned.apk"
+        shutil.copyfile(aligned,candidate)
+        run(BT/"zipalign.exe","-c","-P","16","4",candidate)
+        badging=subprocess.check_output([str(BT/"aapt2.exe"),"dump","badging",str(candidate)],text=True,env=ENV)
+        if "application-debuggable" in badging:raise RuntimeError("Release candidate is debuggable")
+        print("UNSIGNED RELEASE CANDIDATE:",candidate,flush=True)
+        return
     key=ROOT/"tooling/sendnear-preview-debug.p12"
     if not key.exists():
         run(JAVA/"bin/keytool.exe","-genkeypair","-keystore",key,"-storetype","PKCS12","-storepass","android","-keypass","android","-alias","sendnear-preview","-keyalg","RSA","-keysize","2048","-validity","3650","-dname","CN=SendNear Internal Debug")

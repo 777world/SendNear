@@ -1,0 +1,21 @@
+# Release preparation
+
+Development builds and release candidates are separate. Never publish an internal signer, debugging capability, device log, or unsigned artifact as a release.
+
+## Android
+
+Build both locked native targets, then run `python scripts/build_android_preview.py --unsigned-release`. This creates a non-debuggable, aligned candidate in the ignored build directory without modifying the internal APK or generating a signing key.
+
+The repository owner must choose the permanent application identifier, version policy, distribution channel, and release signing identity. The candidate currently retains the internal package identifier and target SDK. It is not a store-ready package. For Google Play, meet its current target API and app bundle requirements and configure Play App Signing.
+
+For a privately provisioned release keystore outside the repository, record its certificate SHA-256 separately. Supply the keystore and alias to `scripts/sign_android_release.py` with `--expected-signer`. Provide the two password environment variables named in the script via the local signing environment, never a command argument or committed file. The signer must differ from the internal signer. The script checks alignment, certificate identity, signature and manifest; it refuses existing signed output. Do not replace an installed development app with a differently signed candidate without an explicit migration and backup plan.
+
+## Windows
+
+Build a clean release payload into `dist/SendNear-release-candidate-win-x64`, with source symbols and local QA material excluded. Verify the engine and package hashes, required WinUI resources, dependency inventory and notices. Provision a trusted publisher code-signing certificate in the signing account's certificate store. Run `scripts/Sign-WindowsRelease.ps1` for the application executable, managed assembly and engine DLL, explicitly supplying the certificate thumbprint, trusted Windows SDK SignTool and HTTPS RFC 3161 timestamp URL. It validates the signer, signature and timestamp before replacing the unsigned candidate file. Regenerate the installer payload and owned-file list from the signed payload, then sign the installer and test install, upgrade and uninstall on a clean isolated Windows system. The historical internal installer is not a release package.
+
+## Release gates
+
+Do not distribute until independent review, complete real-device interruption/resume coverage, storage/permission fault tests, dependency and binary inventory, installation lifecycle, signature verification and a versioned update policy pass. Publish only intentionally approved signed artifacts and matching checksums. No automatic public upload is configured.
+
+Official references: Android Developers — Sign your app and Access media files from shared storage; Microsoft Learn — SignTool and Time Stamping Authenticode Signatures.
