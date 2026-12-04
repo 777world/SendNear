@@ -1,5 +1,7 @@
 """Build a debug-only APK using the official installed Android SDK command-line tools."""
 import os
+import hashlib
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,7 +24,11 @@ def main():
     dex=OUT/"dex"
     if dex.exists(): shutil.rmtree(dex)
     dex.mkdir()
-    qr=ROOT/"tooling/winner-assets/zxing-core-3.5.3.jar"
+    third_party=json.loads((ROOT/"apps/android-preview/third-party.json").read_text(encoding="utf-8"))
+    qr=ROOT/third_party["zxing"]["path"]
+    with qr.open("rb") as stream:
+        if hashlib.file_digest(stream,"sha256").hexdigest()!=third_party["zxing"]["sha256"]:
+            raise RuntimeError("QR library hash mismatch; refusing to package")
     run(JAVA/"bin/javac.exe","--release","8","-classpath",str(JAR)+os.pathsep+str(qr),"-d",classes,*sorted((APP/"src").rglob("*.java")))
     run(BT/"d8.bat","--min-api","26","--lib",JAR,"--output",dex,qr,*sorted(classes.rglob("*.class")))
     run(JAVA/"bin/java.exe","-version")

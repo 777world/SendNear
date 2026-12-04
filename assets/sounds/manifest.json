@@ -1,0 +1,32 @@
+{
+  "received": {
+    "seconds": 0.78,
+    "peak_dbfs": -4.73,
+    "sha256": "8f7620b61206b30f7a73a80421e6f6b5c73d8d45f70e6301006e60c3926a79c4"
+  },
+  "sent": {
+    "seconds": 0.48,
+    "peak_dbfs": -6.38,
+    "sha256": "9dcb93ae07e040e788cb79c283d9e2e2448b6141a1f95cddc241653f4ae4296d"
+  },
+  "connected": {
+    "seconds": 0.65,
+    "peak_dbfs": -5.68,
+    "sha256": "627f3277d1cae7a0101533f204a8d7b75b93f734b5ecc06343b5b09e35770a60"
+  },
+  "failed": {
+    "seconds": 0.65,
+    "peak_dbfs": -6.02,
+    "sha256": "57a46327d8515970aadf54a49ec968ee4109e3e95480e097475f8a9d4c98ad4c"
+  },
+  "disconnected": {
+    "seconds": 0.49,
+    "peak_dbfs": -7.96,
+    "sha256": "d91547ac4c0a2496052fd33c53db4a59d7423dff4775ffdbec3932433045dc44"
+  },
+  "incoming": {
+    "seconds": 0.52,
+    "peak_dbfs": -6.74,
+    "sha256": "7adcca24a362afe530b0b4fb8e62ca4c0be9604b92899c16a3e76ef832f9f36b"
+  }
+}

@@ -3,16 +3,18 @@
  <Grid.RowDefinitions><RowDefinition Height="44"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
  <Border x:Name="TitleSurface" BorderThickness="0,0,0,1">
   <Grid Margin="16,0,144,0" ColumnSpacing="8">
-   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <Image x:Name="BrandLockup" Width="100" Height="24" Stretch="Uniform" VerticalAlignment="Center" AutomationProperties.Name="SendNear"/>
-   <Border x:Name="NavSurface" Grid.Column="1" VerticalAlignment="Center" CornerRadius="5" BorderThickness="1" Padding="2">
-     <StackPanel x:Name="Nav" Orientation="Horizontal" Spacing="2"><Button Content="Send" Click="Navigate"/><Button Content="Receive" Click="Navigate"/><Button Content="Activity" Click="Navigate"/></StackPanel>
+   <Border x:Name="NavSurface" Grid.Column="2" VerticalAlignment="Center" CornerRadius="9" BorderThickness="0" Padding="2">
+     <StackPanel x:Name="Nav" Orientation="Horizontal" Spacing="4">
+      <Button Content="Receive" Click="Navigate" Padding="13,5" CornerRadius="7" BorderThickness="0" MinHeight="32"/>
+      <Button Content="Send" Click="Navigate" Padding="13,5" CornerRadius="7" BorderThickness="0" MinHeight="32"/>
+      <Button Content="Activity" Click="Navigate" Padding="13,5" CornerRadius="7" BorderThickness="0" MinHeight="32"/>
+     </StackPanel>
    </Border>
-   <Grid x:Name="TitleRegion" Grid.Column="2" Background="Transparent"/>
+   <Grid x:Name="TitleRegion" Grid.Column="1" Background="Transparent"/>
    <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
      <TextBlock x:Name="BuildLabel" Text="INTERNAL" FontSize="9" VerticalAlignment="Center" Visibility="Collapsed"/>
-     <Button x:Name="ThemeButton" Click="ChangeTheme" AutomationProperties.Name="Switch appearance"><FontIcon Glyph="&#xE706;" FontSize="15"/></Button>
-     <Button Click="ShowQr" AutomationProperties.Name="Pair with QR code"><FontIcon Glyph="&#xED14;" FontSize="15"/></Button>
      <Button Click="Navigate" Tag="Settings" AutomationProperties.Name="Settings"><FontIcon Glyph="&#xE713;" FontSize="15"/></Button>
    </StackPanel>
   </Grid>
@@ -21,12 +23,23 @@
   <Grid.ColumnDefinitions><ColumnDefinition x:Name="DockColumn" Width="246"/><ColumnDefinition Width="*"/><ColumnDefinition x:Name="RailColumn" Width="0"/></Grid.ColumnDefinitions>
   <Border x:Name="DockSurface" BorderThickness="0,0,1,0"><Grid><Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="44"/></Grid.RowDefinitions><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="Dock" Spacing="0"/></ScrollViewer><Button x:Name="DockPair" Grid.Row="1" Click="ShowQr" Content="Pair with a QR code" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,8" CornerRadius="0" BorderThickness="0,1,0,0"/></Grid></Border>
   <Grid Grid.Column="1"><Grid.RowDefinitions><RowDefinition Height="48"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-   <Border x:Name="StageHeader" BorderThickness="0,0,0,1"><StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="12" Margin="16,0"><TextBlock x:Name="PageTitle" FontSize="15" FontWeight="SemiBold"/><TextBlock x:Name="SelectionSummary" FontSize="11" VerticalAlignment="Center"/></StackPanel></Border>
+   <Border x:Name="StageHeader" BorderThickness="0,0,0,1"><Grid Margin="16,0,8,0">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="12"><TextBlock x:Name="PageTitle" FontSize="15" FontWeight="SemiBold"/><TextBlock x:Name="SelectionSummary" FontSize="11" VerticalAlignment="Center"/></StackPanel>
+    <StackPanel x:Name="ReceiveActions" Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+     <Button x:Name="ReceivedHistoryButton" Click="OpenReceivedHistory" AutomationProperties.Name="Received history" ToolTipService.ToolTip="Received history" Width="40" Height="36" Padding="8" Background="Transparent" BorderThickness="0">
+      <Viewbox Width="21" Height="21"><Path Data="M 4,5 L 4,10 L 9,10 M 4,10 A 8.5,8.5 0 1 1 5,18 M 12.5,7 L 12.5,12.5 L 16,15" Stroke="{Binding Foreground, ElementName=ReceivedHistoryButton}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Viewbox>
+     </Button>
+     <Button x:Name="DeviceInfoButton" Click="ShowDeviceInfo" AutomationProperties.Name="Device information" ToolTipService.ToolTip="Device information" Width="40" Height="36" Padding="8" Background="Transparent" BorderThickness="0">
+      <Viewbox Width="21" Height="21"><Path Data="M 12,3 A 9,9 0 1 1 11.99,3 M 12,7.5 L 12,7.6 M 12,11 L 12,17" Stroke="{Binding Foreground, ElementName=DeviceInfoButton}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Viewbox>
+     </Button>
+    </StackPanel>
+   </Grid></Border>
    <ScrollViewer x:Name="StageScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="Body" Padding="20" Spacing="10"/></ScrollViewer>
    <Border x:Name="DestinationSurface" Grid.Row="2" BorderThickness="0,1,0,0" Padding="16,12"><Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock x:Name="DestinationLabel" Text="SEND TO" FontSize="10" CharacterSpacing="120" VerticalAlignment="Center"/><TextBlock x:Name="DestinationName" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12"/><Button x:Name="SendButton" Grid.Column="2" Content="Send" Click="SendSelected" MinWidth="92"/></Grid></Border>
   </Grid>
   <Border x:Name="RailSurface" Grid.Column="2" BorderThickness="1,0,0,0"><StackPanel Padding="16" Spacing="12"><TextBlock x:Name="RailHeading" Text="TRANSFERS" FontSize="10" CharacterSpacing="120"/><TextBlock x:Name="RailState" TextWrapping="Wrap" FontSize="13"/><ProgressBar x:Name="RailProgress" Visibility="Collapsed" Height="3"/></StackPanel></Border>
  </Grid>
- <Border x:Name="StatusSurface" Grid.Row="2" BorderThickness="0,1,0,0"><StackPanel Padding="16,8" Spacing="4"><ProgressBar x:Name="BusyBar" Height="3" IsIndeterminate="True" Visibility="Collapsed"/><TextBlock x:Name="ProgressDetail" FontSize="11" TextWrapping="Wrap"/><TextBlock x:Name="Status" FontSize="11" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/></StackPanel></Border>
+ <Border x:Name="StatusSurface" Grid.Row="2" BorderThickness="0,1,0,0"><StackPanel Padding="16,8" Spacing="4"><Border x:Name="TransferPanel" Visibility="Collapsed" CornerRadius="12" BorderThickness="1" Padding="14,10"><Grid ColumnSpacing="14"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel Spacing="6"><Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><Border x:Name="ApprovalMarkHost" Visibility="Collapsed" VerticalAlignment="Center"/><TextBlock x:Name="TransferHeading" Grid.Column="1" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/><TextBlock x:Name="TransferPercent" Grid.Column="2" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/></Grid><ProgressBar x:Name="BusyBar" Height="7" IsIndeterminate="True" Visibility="Collapsed" CornerRadius="4"/><TextBlock x:Name="ProgressDetail" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/></StackPanel><Button x:Name="CancelButton" Grid.Column="1" Content="Cancel transfer" Click="CancelTransfer" Visibility="Collapsed" MinHeight="36" CornerRadius="8" VerticalAlignment="Center"/></Grid></Border><TextBlock x:Name="Status" FontSize="11" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/></StackPanel></Border>
 </Grid>
 </Window>

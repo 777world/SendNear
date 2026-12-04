@@ -23,11 +23,19 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
-    <Content Include="Assets\*.svg;Assets\SendNear.ico;Assets\Fonts\*"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+    <Content Include="Assets\*.svg;Assets\SendNear.ico;Assets\Fonts\*;Assets\Sounds\*.wav"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0"/>
     <Content Include="..\..\experiments\transfer-bench\target\release\sendnear_engine.dll">
       <Link>sendnear_engine.dll</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
+  <!-- Unpackaged WinUI publish may omit generated XAML and PRI resources.
+       Use only the current configuration's build output and fail on missing files. -->
+  <Target Name="IncludeRequiredWinUIResources" AfterTargets="Publish" Condition="'$(WindowsPackageType)' == 'None'">
+    <ItemGroup>
+      <RequiredWinUIResource Include="$(TargetDir)App.xbf;$(TargetDir)MainWindow.xbf;$(TargetDir)$(AssemblyName).pri" />
+    </ItemGroup>
+    <Copy SourceFiles="@(RequiredWinUIResource)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>
