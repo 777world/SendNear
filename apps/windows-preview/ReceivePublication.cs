@@ -35,6 +35,31 @@ internal static class ReceivePublication {
             RegularDirectory(Path.GetDirectoryName(path)!);
             return (Relative:relative,Parts:parts,Source:path);
         }).ToArray();
+        // Reject an unexpected object anywhere in the batch before moving even
+        // one item. A directory move must not publish unverified siblings.
+        if(entries.Length==0||entries.Length>32)throw new IOException("Invalid verified batch size");
+        var expectedFiles=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var expectedDirs=new HashSet<string>(StringComparer.OrdinalIgnoreCase){batch};
+        foreach(var item in entries){
+            if(!expectedFiles.Add(item.Source))throw new IOException("Duplicate verified source");
+            for(string? parent=Path.GetDirectoryName(item.Source);parent!=null&&!string.Equals(parent,batch,StringComparison.OrdinalIgnoreCase);parent=Path.GetDirectoryName(parent))
+                expectedDirs.Add(parent);
+        }
+        var seenFiles=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenDirs=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending=new Stack<string>();pending.Push(batch);
+        while(pending.TryPop(out string? directory)){
+            if(!expectedDirs.Contains(directory)||!seenDirs.Add(directory))throw new IOException("Unexpected verified directory");
+            foreach(string child in Directory.EnumerateFileSystemEntries(directory)){
+                var attributes=File.GetAttributes(child);
+                if((attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Unexpected link in verified batch");
+                if((attributes&FileAttributes.Directory)!=0){
+                    if(!expectedDirs.Contains(child))throw new IOException("Unexpected directory in verified batch");
+                    pending.Push(child);
+                }else if(!expectedFiles.Contains(child)||!seenFiles.Add(child))throw new IOException("Unexpected file in verified batch");
+            }
+        }
+        if(!seenFiles.SetEquals(expectedFiles)||!seenDirs.SetEquals(expectedDirs))throw new IOException("Verified batch changed");
         var results=new List<string>();
         foreach(var group in entries.GroupBy(x=>x.Parts[0],StringComparer.OrdinalIgnoreCase)){
             bool folder=group.First().Parts.Length>1;string source=Path.Combine(batch,group.Key);string? target=null;

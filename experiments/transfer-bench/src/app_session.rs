@@ -1,5 +1,5 @@
 //! Manually paired, consent-gated beta file sessions. No discovery trust.
-use super::{Result, disk, file_peer, verify};
+use super::{Result, disk, verify};
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
     pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName},
@@ -570,10 +570,8 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
             let (dest,_parent_pins) = receive_destination(&batch, &n).await?;
             let parent = dest.parent().ok_or("invalid receive destination")?;
             let stage = parent.join(format!(".{}.partial", nonce()?));
-            struct Partial(PathBuf);
-            impl Drop for Partial{fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
-            let _partial=Partial(stage.clone());
-            disk::receive_report_verified(s, &stage, size, h, super::progress::advance, |event| {
+            let owned=super::owned_stage::OwnedStage::create(&stage)?;
+            disk::receive_open_verified(s, owned.stream()?, size, h, super::progress::advance, |event| {
                 match event {
                     disk::ReceivePhase::Syncing => super::progress::phase(4),
                     disk::ReceivePhase::Verifying(total) => super::progress::verify_start(total),
@@ -581,7 +579,7 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }).await?;
             super::progress::phase(4);
-            file_peer::publish(&stage, &dest).await?;
+            owned.publish(&dest)?;
             s.write_all(&h).await.map_err(|e| format!("File {} verification acknowledgement write failed: {e}",index+1))?;
             s.flush().await.map_err(|e| format!("File {} verification acknowledgement flush failed: {e}",index+1))?;
             total += size;
