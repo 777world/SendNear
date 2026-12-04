@@ -7,4 +7,5 @@ public final class Engine {
     public static native String requestNative(String privateDirectory, String request);
     public static native boolean stopPresence();
     static native long[] progress();
+    static native boolean cancel();
 }

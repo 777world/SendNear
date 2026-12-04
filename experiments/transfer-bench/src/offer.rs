@@ -244,7 +244,7 @@ async fn connect(
     })
     .await??;
     let result = app::exchange(&mut stream, root, req).await?;
-    stream.shutdown().await?;
+    app::finish_stream(&mut stream).await?;
     Ok(result)
 }
 async fn listen(
@@ -279,7 +279,7 @@ async fn listen(
         .await;
         if let Ok(Ok(mut stream)) = trial {
             let result = app::exchange(&mut stream, root, req).await?;
-            stream.shutdown().await?;
+            app::finish_stream(&mut stream).await?;
             return Ok(result);
         }
     }
@@ -301,7 +301,7 @@ fn file_summary(req: &Value) -> Result<(usize, u64)> {
     app::validate_relative_paths(names.iter().copied())?;
     let mut size = 0u64;
     for f in files {
-        let m = std::fs::symlink_metadata(field(f, "path")?)?;
+        let m = app::source_metadata(f)?;
         if !m.is_file() || m.len() > app::MAX_FILE {
             return Err("File exceeds the 64 GiB transfer safety ceiling".into());
         }
@@ -323,9 +323,10 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
             let (c, b) = file_summary(req)?;
             Ok(json!({"session":session,"code":code(&own,&target,&session)?,"count":c,"bytes":b}))
         }
+        "offer_inbox" => Ok(json!({"offers":super::control::incoming(&own)?,"qr_peer":super::control::qr_receive_peer(&own)})),
         "offer_list" => {
             let mut offers = super::control::incoming(&own)?;
-            if cfg!(target_os = "windows") {
+            if cfg!(target_os = "windows") && offers.is_empty() {
                 let peers = if req["peers"].is_array() {
                     req["peers"].clone()
                 } else {
@@ -368,10 +369,14 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
             let mut transfer = req.clone();
             transfer["op"] = json!("send");
             if req["direct"] == true {
-                let direct = json!({"session":session,"sender":own,"target":target,"name":name,"mode":if sender_listens{"listen"}else{"connect"},"count":c,"bytes":b,"card":app::card(&local),"address":advertised.to_string(),"code":code(&own,&target,session)?,"direct":true});
+                let control_port=super::presence::qr_routes(&own).map(|(port,_)|port).unwrap_or(45843);
+                let direct = json!({"control_port":control_port,"session":session,"sender":own,"target":target,"name":name,"mode":if sender_listens{"listen"}else{"connect"},"count":c,"bytes":b,"card":app::card(&local),"address":advertised.to_string(),"code":code(&own,&target,session)?,"direct":true});
                 return tokio::time::timeout(transfer_budget(b), async {
+                    let _outgoing = super::control::outgoing(&own, direct.clone())?;
                     if let Some(l) = listener {
-                        let _outgoing = super::control::outgoing(&own, direct)?;
+                        // Push first; the legacy poll remains a compatibility fallback.
+                        let address=field(req,"address")?;
+                        let _=super::control::call(root,remote.clone(),address,&json!({"op":"submit","offer":direct})).await;
                         listen(root, remote, l, session, &transfer).await
                     } else {
                         let address = field(req, "address")?;
@@ -395,10 +400,9 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
                                 address,
                                 &json!({"op":"ready","session":session}),
                             )
-                            .await
-                                && let Some(addr) = reply["address"].as_str()
-                            {
-                                break addr.parse::<SocketAddr>()?;
+                            .await {
+                                if reply["pending"]==false{return Err("Receiver declined or withdrew the transfer".into());}
+                                if let Some(addr)=reply["address"].as_str(){break addr.parse::<SocketAddr>()?;}
                             }
                             tokio::time::sleep(Duration::from_millis(350)).await;
                         };
@@ -422,6 +426,18 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
             })
             .await?
         }
+        "offer_decline" => {
+            let v=&req["offer"];let remote=cert(field(v,"card")?)?;let sender=app::fingerprint(&remote);let session=field(v,"session")?;
+            if v["target"]!=own||v["sender"]!=sender||v["code"]!=code(&sender,&own,session)?{return Err("Offer identity mismatch".into());}
+            super::control::decline_local(&own,v)?;
+            if v["direct"]==true{
+                let mut endpoint:SocketAddr=field(v,"address")?.parse()?;
+                let port=v["control_port"].as_u64().and_then(|n|u16::try_from(n).ok()).filter(|n|*n>=1024).unwrap_or(45843);
+                endpoint.set_port(port);
+                let _=tokio::time::timeout(Duration::from_millis(900),super::control::call(root,remote,&endpoint.to_string(),&json!({"op":"decline","session":session}))).await;
+            }
+            Ok(json!({"declined":true}))
+        }
         "offer_accept" => {
             let v = &req["offer"];
             let remote = cert(field(v, "card")?)?;
@@ -438,13 +454,23 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
             if count == 0 || count > 32 || bytes > TOTAL {
                 return Err("Invalid approved batch".into());
             }
+            if req["qr_auto"]==true { super::control::consume_qr(&own,&sender,v)?; }
+            else if req["quick"] == true {
+                let pinned = std::fs::read(root.join("peer.cert"))?;
+                if pinned.as_slice() != remote.as_ref() || bytes > 1024 * 1024 * 1024 {
+                    return Err("Quick receive requires the pinned peer and a batch no larger than 1 GiB".into());
+                }
+            }
             let a: SocketAddr = field(v, "address")?.parse()?;
             let local_addr = local_endpoint(field(v, "address")?)?;
             let _progress = super::progress::start(bytes);
             let transfer = json!({"op":"receive","approved_count":count,"approved_bytes":bytes,"receive_dir":req["receive_dir"]});
             tokio::time::timeout(transfer_budget(bytes), async {
                 match field(v, "mode")? {
-                    "listen" => connect(root, remote, a, session, &transfer).await,
+                    "listen" => {
+                        let _claim=if v["direct"]==true{super::control::claim_listening(&own,v)?}else{None};
+                        connect(root,remote,a,session,&transfer).await
+                    },
                     "connect" => {
                         let l = TcpListener::bind(local_addr).await?;
                         if v["direct"] == true {

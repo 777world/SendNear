@@ -1,14 +1,39 @@
-# Verification — 2026-12-03
+# Verification
 
-## Latest confirmed work
-- Fresh Windows Rust debug suite: 27 passed, 0 failed (cargo test --locked --manifest-path experiments/transfer-bench/Cargo.toml). Includes encrypted TCP/QUIC, wrong identity, unsafe paths, no-overwrite, resume prototype, journal and exact-length hashing.
-- Fresh Windows release build and Android x86_64/ARM64 release native builds succeeded. Windows publish and Android debug signing/alignment succeeded. Independent SHA-256 checks showed packaged DLL and both .so files matched fresh engine builds.
-- scripts/test_nested_batch_qa.py passed against the fresh release DLL: traversal, case aliases and file/directory conflicts rejected; nested encrypted batch including empty file matched independent SHA-256.
-- Windows file picker/drop now rejects batches exceeding the selection cap rather than silently dropping files. Source compiled; UI regression not yet rerun.
-- Fresh APK installed and launched on dedicated SendNear_API33. Send screen loaded, but engine-busy error appeared. Startup recovery source subsequently compiled and debug APK built; runtime retest remains pending.
-- Existing earlier prototypes demonstrated encrypted TCP/QUIC and resume on emulator; do not treat them as proof of current application-wide resume, concurrency or transport switching.
+Internal development evidence, 2026-12-04. Results apply to the tested source and internal binaries; they do not certify a production release.
 
-## Not verified at this checkpoint
-Latest complete Windows-to-Android and Android-to-Windows UI transfer, startup-recovery runtime, full folder picker/export, installer lifecycle for newest source, physical Wi-Fi performance, comparative benchmark, production signing, current CI run. Earlier candidate binaries were not published. No release artifacts or local debug keystore are included.
+## Automated checks
 
-Tests generate synthetic fixtures only. Run the dedicated emulator separately from other workloads; no tests on a physical phone by default.
+| Check | Result |
+| --- | --- |
+| Locked Rust regression suite | 39 passed, 0 failed; one opt-in benchmark ignored |
+| Host Rust Clippy, all targets, warnings denied | Passed |
+| Windows and Android deterministic ETA | 21 cases each |
+| Folder selection privacy | Windows 17, Android 14 cases |
+| Atomic preference replacement | Fault injection and concurrent writes passed |
+| Destination protection | Existing junction rejected; native directory rename protection passed |
+| Authenticated offers | QR replay rejection, cancellation, bounded admission and recovery passed |
+| Locked registry dependency scan | 156 versions; zero matching advisories at scan time |
+
+Windows x64 build completed without warnings or errors. Android arm64 and x86_64 internal builds and APK signature checks passed; Java toolchain deprecation warnings remain. Signing was for internal testing, not production distribution.
+
+## Physical transfer results
+
+Synthetic incompressible payloads on a Windows PC and physical Android phone, using Wi-Fi 5 (200 Mbps negotiated link). Acceptance to visible saved-file completion includes verification and publication; it is not raw network throughput.
+
+| Direction | Size | Completion | Effective rate | Independent SHA-256 |
+| --- | ---: | ---: | ---: | --- |
+| PC native engine to Android app | 1 GiB | 80.53 s | 12.72 MiB/s | Matched |
+| PC native engine to Android app | 2 GiB | 155.05 s | 13.21 MiB/s | Matched |
+| Android app to Windows app | 1 GiB | 68.53 s | 14.94 MiB/s | Matched |
+| Android app to Windows app | 2 GiB | 131.32 s | 15.60 MiB/s | Matched |
+
+Both round trips preserved the original bytes. Each transfer required authenticated consent. Reverse transfers used the native file picker and verified the recipient fingerprint. No connection reset was observed in these four trials; an earlier intermittent reset has not been conclusively root-caused. Local UI observation and wireless debugging contribute measurement overhead.
+
+## Reproduce source checks
+
+Run the commands in [BUILD.md](BUILD.md) and the Source checks workflow. Tests use isolated synthetic fixtures. Physical-device tests require explicit device authorization; do not run them automatically on personal devices.
+
+## Open release gates
+
+End-to-end destination confinement including final publication, crash/retry recovery, direct Android destination streaming, publication acknowledgement, storage and permission failures, broader physical-device and network matrix, accessibility, notification behavior, production signing, installer lifecycle and independent security review. Remote CI must pass for the corresponding revision before merge.

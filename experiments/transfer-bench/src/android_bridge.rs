@@ -136,6 +136,7 @@ pub extern "system" fn Java_com_sendnear_preview_Engine_requestNative(
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
         let root: String = env.get_string(&root)?.into();
         let request: String = env.get_string(&request)?.into();
+        if let Some(reply)=super::app_session::fast_inbox(Path::new(&root),&request){return Ok(reply);}
         if RUNNING
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
@@ -167,6 +168,12 @@ pub extern "system" fn Java_com_sendnear_preview_Engine_stopPresence(
     }
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_sendnear_preview_Engine_cancel(
+    _env: JNIEnv<'_>, _class:JClass<'_>,
+) -> jni::sys::jboolean {
+    if super::progress::cancel(){jni::sys::JNI_TRUE}else{jni::sys::JNI_FALSE}
+}
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_sendnear_preview_Engine_progress(
     env: JNIEnv<'_>,

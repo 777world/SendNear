@@ -17,10 +17,28 @@ public final class SharedInbox {
     private final ContentResolver resolver;
     private final File inbox;
     private final SharedPreferences records;
+    interface PublicationProgress {void update(String phase,long done,long total);}
+    private PublicationProgress progress;
+    private void report(String phase,long current,long total){if(progress!=null)progress.update(phase,Math.min(total,current),total);}
+    private byte[] verifySaved(InputStream in,long size)throws Exception{
+        if(in==null)throw new IOException("Cannot read saved file");
+        try(InputStream stream=in){MessageDigest hash=MessageDigest.getInstance("SHA-256");byte[] b=new byte[1024*1024];int n;long done=0;
+            while((n=stream.read(b))!=-1){hash.update(b,0,n);done+=n;report("Verifying saved file",done,size);}
+            if(done!=size)throw new IOException("Saved file length mismatch");return hash.digest();}
+    }
     public SharedInbox(Context context, File root) {
         this.context=context.getApplicationContext();resolver=context.getContentResolver();
         inbox=new File(root,"received");
         records=context.getSharedPreferences("published-inbox-v1",Context.MODE_PRIVATE);
+    }
+    String destinationLabel(){String value=records.getString("destination","");return value.isEmpty()?"Automatic: Downloads, Pictures and Videos / SendNear":"Custom folder: "+Uri.parse(value).getLastPathSegment();}
+    synchronized void setDestination(Uri tree,int flags)throws Exception{
+        if(tree==null){if(!records.edit().remove("destination").commit())throw new IOException("Cannot reset destination");return;}
+        if(!"com.android.externalstorage.documents".equals(tree.getAuthority())||!android.provider.DocumentsContract.isTreeUri(tree))throw new IOException("Choose a folder on local device storage");
+        int mask=Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        if((flags&mask)!=mask)throw new IOException("Read and write access required");
+        resolver.takePersistableUriPermission(tree,mask);
+        if(!records.edit().putString("destination",tree.toString()).commit())throw new IOException("Cannot save destination");
     }
     static String mime(File file) {
         String name=file.getName();int i=name.lastIndexOf('.');
@@ -28,12 +46,16 @@ public final class SharedInbox {
         return type==null?"application/octet-stream":type;
     }
     private String key(File file)throws IOException {
-        File f=file.getCanonicalFile(), parent=f.getParentFile();
-        if(parent==null||!inbox.getCanonicalFile().equals(parent.getParentFile())||
-            !parent.getName().matches("[a-f0-9]{32}")||!f.isFile()||f.getName().startsWith("."))
-            throw new IOException("Not a verified inbox file");
-        return parent.getName()+"/"+f.getName();
+        File f=file.getCanonicalFile(),root=inbox.getCanonicalFile();String prefix=root.getPath()+File.separator;
+        if(!f.getPath().startsWith(prefix)||!f.isFile())throw new IOException("Not a verified inbox file");
+        String key=f.getPath().substring(prefix.length()).replace(File.separatorChar,'/');String[] parts=key.split("/");
+        if(parts.length<2||parts.length>17||!parts[0].matches("[a-f0-9]{32}"))throw new IOException("Invalid verified batch");
+        for(int i=1;i<parts.length;i++){SelectionExtras.safe(parts[i]);if(parts[i].startsWith("."))throw new IOException("Not a verified inbox file");}
+        return key;
     }
+    private String relativeParent(String key){int first=key.indexOf('/'),last=key.lastIndexOf('/');return last>first?key.substring(first+1,last+1):"";}
+    java.util.ArrayList<File> pendingFiles(){java.util.ArrayList<File> result=new java.util.ArrayList<>();collect(inbox,result,0);return result;}
+    private void collect(File dir,java.util.ArrayList<File> files,int depth){if(depth>17||files.size()>=100)return;File[] children=dir.listFiles();if(children==null)return;for(File child:children){if(files.size()>=100)break;try{if(child.isDirectory()){if(child.getCanonicalFile().equals(child.getAbsoluteFile()))collect(child,files,depth+1);}else{key(child);files.add(child);}}catch(Exception ignored){}}}
     private static byte[] digest(InputStream in)throws Exception {
         if(in==null)throw new IOException("Cannot read saved file");
         try(InputStream stream=in){MessageDigest hash=MessageDigest.getInstance("SHA-256");byte[] b=new byte[256*1024];int n;while((n=stream.read(b))!=-1)hash.update(b,0,n);return hash.digest();}
@@ -42,7 +64,7 @@ public final class SharedInbox {
         try {
             JSONObject row=new JSONObject(records.getString(key(f),"{}"));
             if(!row.has("uri"))return null;
-            Uri uri=Uri.parse(row.getString("uri"));
+            Uri uri=Uri.parse(row.getString("uri"));if(row.optBoolean("saf"))return available(row)?row:null;
             try(android.database.Cursor cursor=resolver.query(uri,new String[]{MediaStore.MediaColumns.DISPLAY_NAME,MediaStore.MediaColumns.SIZE,MediaStore.MediaColumns.IS_PENDING},null,null,null)){
                 if(cursor==null||!cursor.moveToFirst()||cursor.getInt(2)!=0||cursor.getLong(1)!=f.length())return null;
                 row.put("name",cursor.getString(0));return row;
@@ -55,28 +77,70 @@ public final class SharedInbox {
             if(!(entry.getValue() instanceof String))continue;
             try{JSONObject row=new JSONObject((String)entry.getValue());
                 if(!row.has("name")||!row.has("bytes")||!row.has("uri"))continue;
-                rows.add(row);
+                if(!records.getBoolean("hidden:"+entry.getKey(),false)){row.put("historyKey",entry.getKey());rows.add(row);}
             }catch(Exception ignored){}
         }
         rows.sort((a,b)->Long.compare(b.optLong("date"),a.optLong("date")));return rows;
     }
+    synchronized void hide(JSONObject row)throws IOException{
+        String key=row.optString("historyKey");
+        if(key.isEmpty()||!records.contains(key)||!records.edit().putBoolean("hidden:"+key,true).commit())throw new IOException("Cannot update history");
+    }
+    synchronized void clearHistory()throws IOException{
+        SharedPreferences.Editor edit=records.edit();
+        for(JSONObject row:history())edit.putBoolean("hidden:"+row.optString("historyKey"),true);
+        if(!edit.commit())throw new IOException("Cannot clear history");
+    }
+    void openFolder(String folder)throws Exception{
+        String path=folder==null?"Download/SendNear/":folder;
+        if(path.startsWith("content://com.android.externalstorage.documents/")){Uri tree=Uri.parse(path);Uri doc=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,android.provider.DocumentsContract.getTreeDocumentId(tree));Intent browse=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE).putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,doc).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);context.startActivity(browse);return;}
+        if(!path.startsWith("Download/SendNear/")&&!path.equals("Pictures/SendNear/")&&!path.equals("Movies/SendNear/"))throw new IOException("Unknown received folder");
+        if(path.startsWith("Download/SendNear/"))for(String part:path.substring("Download/SendNear/".length()).split("/"))if(!part.isEmpty())SelectionExtras.safe(part);
+        Uri location=android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents","primary:"+path.substring(0,path.length()-1));
+        Intent view=new Intent(Intent.ACTION_VIEW).setDataAndType(location,"vnd.android.document/directory").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try{context.startActivity(view);return;}catch(ActivityNotFoundException|SecurityException ignored){}
+        Intent browse=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+            .putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,location).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(browse);
+    }
     boolean available(JSONObject row){
+        if(row.optBoolean("saf")){try(android.database.Cursor c=resolver.query(Uri.parse(row.getString("uri")),new String[]{android.provider.DocumentsContract.Document.COLUMN_SIZE},null,null,null)){return c!=null&&c.moveToFirst()&&!c.isNull(0)&&c.getLong(0)==row.optLong("bytes");}catch(Exception e){return false;}}
         try(android.database.Cursor c=resolver.query(Uri.parse(row.getString("uri")),new String[]{MediaStore.MediaColumns.SIZE,MediaStore.MediaColumns.IS_PENDING},null,null,null)){
             return c!=null&&c.moveToFirst()&&c.getLong(0)==row.optLong("bytes")&&c.getInt(1)==0;
         }catch(Exception e){return false;}
     }
     android.graphics.Bitmap thumbnail(JSONObject row)throws Exception{
-        if(Build.VERSION.SDK_INT<29)return null;
+        if(Build.VERSION.SDK_INT<29||row.optBoolean("saf"))return null;
         String type=row.optString("mime");if(!type.startsWith("image/")&&!type.startsWith("video/"))return null;
         return resolver.loadThumbnail(Uri.parse(row.getString("uri")),new android.util.Size(144,144),null);
     }
     private void releaseStaging(File file)throws IOException{
-        key(file);File batch=file.getParentFile();
-        if(!file.delete())throw new IOException("Saved successfully; temporary file could not be removed");
-        File[] remaining=batch.listFiles();if(remaining!=null&&remaining.length==0)batch.delete();
+        key(file);File dir=file.getParentFile();if(!file.delete())throw new IOException("Saved successfully; temporary file could not be removed");
+        while(dir!=null&&!dir.equals(inbox)){File[] remaining=dir.listFiles();if(remaining==null||remaining.length!=0||!dir.delete())break;dir=dir.getParentFile();}
+    }
+    private JSONObject publishTree(File file,String key,Uri tree)throws Exception {
+        Uri parent=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,android.provider.DocumentsContract.getTreeDocumentId(tree));
+        String relative=relativeParent(key),prefix=key.substring(0,key.indexOf('/'));
+        if(!relative.isEmpty())for(String component:relative.split("/")){
+            prefix+="/"+component;String mapKey="directory:"+prefix;String stored=records.getString(mapKey,"");
+            if(stored.isEmpty()){Uri made=android.provider.DocumentsContract.createDocument(resolver,parent,android.provider.DocumentsContract.Document.MIME_TYPE_DIR,component);if(made==null)throw new IOException("Cannot create received folder");if(!records.edit().putString(mapKey,made.toString()).commit())throw new IOException("Cannot record received folder");parent=made;}
+            else parent=Uri.parse(stored);
+        }
+        // ExternalStorageProvider resolves filename collisions without replacing existing files.
+        String unique=file.getName();
+        Uri uri=android.provider.DocumentsContract.createDocument(resolver,parent,mime(file),unique);
+        if(uri==null)throw new IOException("Cannot create document in selected folder");
+        try(android.database.Cursor cursor=resolver.query(uri,new String[]{android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME},null,null,null)){if(cursor!=null&&cursor.moveToFirst())unique=cursor.getString(0);}
+        boolean committed=false;try{
+            long count=0;long size=file.length();MessageDigest expected=MessageDigest.getInstance("SHA-256");try(InputStream in=new FileInputStream(file);OutputStream out=resolver.openOutputStream(uri,"w")){
+                if(out==null)throw new IOException("Cannot open destination");byte[] buffer=new byte[1024*1024];int n;while((n=in.read(buffer))!=-1){out.write(buffer,0,n);expected.update(buffer,0,n);count+=n;report("Saving current file",count,size);}out.flush();
+            }
+            if(count!=file.length()||!MessageDigest.isEqual(expected.digest(),verifySaved(resolver.openInputStream(uri),count)))throw new IOException("Saved file verification failed");
+            JSONObject row=new JSONObject().put("uri",uri.toString()).put("folder",tree.toString()).put("saf",true).put("mime",mime(file)).put("name",unique).put("bytes",count).put("date",System.currentTimeMillis());
+            if(!records.edit().putString(key,row.toString()).commit())throw new IOException("Cannot save file history");committed=true;try{releaseStaging(file);}catch(IOException cleanup){android.util.Log.w("SendNearPerf","Published; staging cleanup deferred",cleanup);}return row;
+        }finally{if(!committed)try{android.provider.DocumentsContract.deleteDocument(resolver,uri);}catch(Exception ignored){}}
     }
     public synchronized JSONObject publish(File file)throws Exception {
-        if(Build.VERSION.SDK_INT<29)throw new IOException("Choose Save a copy to select a folder on Android 8/9.");
         String key=key(file);
         JSONObject existing=record(file);
         if(existing!=null){
@@ -88,9 +152,13 @@ public final class SharedInbox {
                 releaseStaging(file);return existing;
             }
         }
+        String destination=records.getString("destination","");if(!destination.isEmpty())return publishTree(file,key,Uri.parse(destination));
+        if(Build.VERSION.SDK_INT<29)throw new IOException("Choose a receive folder or Save a copy on Android 8/9.");
         String type=mime(file), folder;
         Uri collection;
-        if(type.startsWith("image/")){collection=MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);folder=Environment.DIRECTORY_PICTURES+"/SendNear/";}
+        String relative=relativeParent(key);
+        if(!relative.isEmpty()){collection=MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);folder=Environment.DIRECTORY_DOWNLOADS+"/SendNear/"+relative;}
+        else if(type.startsWith("image/")){collection=MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);folder=Environment.DIRECTORY_PICTURES+"/SendNear/";}
         else if(type.startsWith("video/")){collection=MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);folder=Environment.DIRECTORY_MOVIES+"/SendNear/";}
         else{collection=MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);folder=Environment.DIRECTORY_DOWNLOADS+"/SendNear/";}
         ContentValues v=new ContentValues();v.put(MediaStore.MediaColumns.DISPLAY_NAME,file.getName());
@@ -99,15 +167,16 @@ public final class SharedInbox {
         boolean complete=false;
         try {
             MessageDigest expected=MessageDigest.getInstance("SHA-256");
-            long count=0;
+            long count=0;long size=file.length();
             android.os.ParcelFileDescriptor fd=resolver.openFileDescriptor(uri,"w");
             if(fd==null)throw new IOException("Cannot open phone storage");
             try(FileOutputStream out=new android.os.ParcelFileDescriptor.AutoCloseOutputStream(fd);InputStream in=new FileInputStream(file)){
-                byte[] buffer=new byte[256*1024];int n;
-                while((n=in.read(buffer))!=-1){out.write(buffer,0,n);expected.update(buffer,0,n);count+=n;}
-                out.flush();out.getFD().sync();
+                byte[] buffer=new byte[1024*1024];int n;
+                while((n=in.read(buffer))!=-1){out.write(buffer,0,n);expected.update(buffer,0,n);count+=n;report("Saving current file",count,size);}
+                out.flush();report("Finalizing saved file",0,0);out.getFD().sync();
             }
-            if(count!=file.length()||!MessageDigest.isEqual(expected.digest(),digest(resolver.openInputStream(uri))))throw new IOException("Saved file verification failed");
+            if(count!=file.length()||!MessageDigest.isEqual(expected.digest(),verifySaved(resolver.openInputStream(uri),count)))throw new IOException("Saved file verification failed");
+            report("Publishing verified file",0,0);
             ContentValues done=new ContentValues();done.put(MediaStore.MediaColumns.IS_PENDING,0);
             if(resolver.update(uri,done,null,null)!=1)throw new IOException("Cannot publish saved file");
             JSONObject row=new JSONObject().put("uri",uri.toString()).put("folder",folder).put("mime",type).put("name",file.getName()).put("bytes",count).put("date",System.currentTimeMillis());
@@ -115,17 +184,22 @@ public final class SharedInbox {
                 if(cursor!=null&&cursor.moveToFirst())row.put("name",cursor.getString(0));
             }
             if(!records.edit().putString(key,row.toString()).commit())throw new IOException("Cannot save file history");
-            complete=true;releaseStaging(file);return row;
+            complete=true;try{releaseStaging(file);}catch(IOException cleanup){android.util.Log.w("SendNearPerf","Published; staging cleanup deferred",cleanup);}return row;
         }finally{if(!complete)try{resolver.delete(uri,null,null);}catch(Exception ignored){}}
     }
-    String publishBatch(JSONObject result)throws Exception {
+    String publishBatch(JSONObject result)throws Exception {return publishBatch(result,new java.util.ArrayList<JSONObject>());}
+    String publishBatch(JSONObject result,java.util.ArrayList<JSONObject> published)throws Exception {return publishBatch(result,published,null);}
+    synchronized String publishBatch(JSONObject result,java.util.ArrayList<JSONObject> published,PublicationProgress callback)throws Exception {
         File batch=new File(result.getString("directory"));JSONArray files=result.getJSONArray("files");int saved=0;String error=null;
+        progress=callback;
+        try{
         for(int i=0;i<files.length();i++){
-            try{publish(new File(batch,files.getString(i)));saved++;}
+            try{File file=new File(batch,files.getString(i));String k=key(file);report("Preparing current file",0,0);JSONObject row=publish(file);row.put("historyKey",k);published.add(row);saved++;}
             catch(Exception e){error=e.getMessage();}
         }
         if(saved!=files.length())return "Received and verified "+files.length()+" file(s); saved "+saved+". Private copies retained. Open History to save remaining files. "+(error==null?"":error);
         return "Received "+saved+" file(s) · saved to phone";
+        }finally{progress=null;}
     }
     void open(JSONObject row) throws Exception {
         Intent intent=new Intent(Intent.ACTION_VIEW);intent.setDataAndType(Uri.parse(row.getString("uri")),row.getString("mime"));

@@ -1,4 +1,4 @@
-//! Authenticated, disk-to-disk loopback test; not production transfer code.
+//! Shared authenticated file streaming and isolated disk-to-disk benchmarks.
 use super::{Result, tls_configs, verify};
 use rustls::pki_types::ServerName;
 use std::{
@@ -12,6 +12,18 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 const BLOCK: usize = 256 * 1024;
+
+// Size-adaptive bounded transfer buffers. Two buffers are sufficient to
+// overlap asynchronous disk and transport operations without a task queue.
+// Keep small transfers cheap and cap explicit buffer memory at 2 MiB.
+fn transfer_block(size: u64) -> usize {
+    match size {
+        0..=262144 => size.max(1) as usize,
+        262145..=16777215 => BLOCK,
+        16777216..=268435455 => 2 * BLOCK,
+        _ => 4 * BLOCK,
+    }
+}
 type Digest = [u8; 32];
 
 async fn new_file(path: &Path) -> Result<File> {
@@ -47,7 +59,10 @@ pub(super) async fn fixture_seeded(path: &Path, size: u64, seed: &[u8]) -> Resul
 }
 
 pub(super) async fn hash_file(path: &Path, size: u64) -> Result<Digest> {
-    let mut file = File::open(path).await?;
+    hash_open_file(File::open(path).await?, size).await
+}
+
+pub(super) async fn hash_open_file(mut file: File, size: u64) -> Result<Digest> {
     if file.metadata().await?.len() != size {
         return Err("file length mismatch".into());
     }
@@ -55,6 +70,10 @@ pub(super) async fn hash_file(path: &Path, size: u64) -> Result<Digest> {
 }
 
 async fn hash_exact<R: AsyncRead + Unpin>(file: &mut R, size: u64) -> Result<Digest> {
+    hash_exact_report(file, size, |_| {}).await
+}
+
+async fn hash_exact_report<R: AsyncRead + Unpin>(file: &mut R, size: u64, mut report: impl FnMut(u64) + Send) -> Result<Digest> {
     let mut h = blake3::Hasher::new();
     let mut block = vec![0; BLOCK];
     // Hash exactly the declared length. A concurrently growing source must
@@ -64,6 +83,7 @@ async fn hash_exact<R: AsyncRead + Unpin>(file: &mut R, size: u64) -> Result<Dig
         let n = left.min(BLOCK as u64) as usize;
         file.read_exact(&mut block[..n]).await?;
         h.update(&block[..n]);
+        report(n as u64);
         left -= n as u64;
     }
     if file.read(&mut block[..1]).await? != 0 {
@@ -86,22 +106,59 @@ pub(super) async fn send_report<W: AsyncWrite + Unpin>(
     path: &Path,
     size: u64,
     expected: Digest,
-    mut report: impl FnMut(u64) + Send,
+    report: impl FnMut(u64) + Send,
 ) -> Result<()> {
-    let mut file = File::open(path).await?;
+    send_open_file(stream, File::open(path).await?, size, expected, report).await
+}
+
+pub(super) async fn send_open_file<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    file: File,
+    size: u64,
+    expected: Digest,
+    report: impl FnMut(u64) + Send,
+) -> Result<()> {
+    send_buffered(stream,file,size,expected,report,transfer_block(size)).await
+}
+
+async fn send_buffered<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    mut file: File,
+    size: u64,
+    expected: Digest,
+    mut report: impl FnMut(u64) + Send,
+    capacity: usize,
+) -> Result<()> {
+    debug_assert!((1..=4*BLOCK).contains(&capacity));
     if file.metadata().await?.len() != size {
         return Err("source length changed".into());
     }
-    let mut block = vec![0; BLOCK];
+    let mut block = vec![0; capacity];
+    let mut next = vec![0; capacity];
     let mut h = blake3::Hasher::new();
     let mut left = size;
-    while left > 0 {
-        let n = left.min(BLOCK as u64) as usize;
+    let mut n = left.min(capacity as u64) as usize;
+    if n != 0 {
         file.read_exact(&mut block[..n]).await?;
+    }
+    while n != 0 {
         h.update(&block[..n]);
-        stream.write_all(&block[..n]).await?;
-        report(n as u64);
         left -= n as u64;
+        let upcoming = left.min(capacity as u64) as usize;
+        // No detached workers: both futures are scoped to this transfer.
+        // Backpressure permits only one read ahead; byte order is unchanged.
+        tokio::try_join!(
+            async { stream.write_all(&block[..n]).await },
+            async {
+                if upcoming != 0 {
+                    file.read_exact(&mut next[..upcoming]).await?;
+                }
+                Ok::<(), std::io::Error>(())
+            },
+        )?;
+        report(n as u64);
+        std::mem::swap(&mut block, &mut next);
+        n = upcoming;
     }
     if file.read(&mut block[..1]).await? != 0 {
         return Err("source grew".into());
@@ -125,25 +182,78 @@ pub(super) async fn receive_report<R: AsyncRead + Unpin>(
     path: &Path,
     size: u64,
     expected: Digest,
-    mut report: impl FnMut(u64) + Send,
+    report: impl FnMut(u64) + Send,
 ) -> Result<Digest> {
+    receive_report_verified(stream, path, size, expected, report, |_| {}).await
+}
+
+/// Actual receiver I/O phases. No changes to the wire protocol.
+pub(super) enum ReceivePhase {
+    Syncing,
+    Verifying(u64),
+    VerifiedBytes(u64),
+}
+
+pub(super) async fn receive_report_verified<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    path: &Path,
+    size: u64,
+    expected: Digest,
+    report: impl FnMut(u64) + Send,
+    finalization: impl FnMut(ReceivePhase) + Send,
+) -> Result<Digest> {
+    receive_buffered(stream,path,size,expected,report,finalization,transfer_block(size)).await
+}
+
+async fn receive_buffered<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    path: &Path,
+    size: u64,
+    expected: Digest,
+    mut report: impl FnMut(u64) + Send,
+    mut finalization: impl FnMut(ReceivePhase) + Send,
+    capacity: usize,
+) -> Result<Digest> {
+    debug_assert!((1..=4*BLOCK).contains(&capacity));
     let mut file = new_file(path).await?;
-    let mut block = vec![0; BLOCK];
+    let mut block = vec![0; capacity];
+    let mut next = vec![0; capacity];
     let mut h = blake3::Hasher::new();
     let mut left = size;
-    while left > 0 {
-        let n = left.min(BLOCK as u64) as usize;
+    let mut n = left.min(capacity as u64) as usize;
+    if n != 0 {
         stream.read_exact(&mut block[..n]).await?;
-        file.write_all(&block[..n]).await?;
-        report(n as u64);
+    }
+    while n != 0 {
         h.update(&block[..n]);
         left -= n as u64;
+        let upcoming = left.min(capacity as u64) as usize;
+        tokio::try_join!(
+            async { file.write_all(&block[..n]).await },
+            async {
+                if upcoming != 0 {
+                    stream.read_exact(&mut next[..upcoming]).await?;
+                }
+                Ok::<(), std::io::Error>(())
+            },
+        )?;
+        report(n as u64);
+        std::mem::swap(&mut block, &mut next);
+        n = upcoming;
     }
     verify(expected, *h.finalize().as_bytes())?;
+    finalization(ReceivePhase::Syncing);
     file.flush().await?;
     file.sync_all().await?;
     drop(file);
-    let actual = hash_file(path, size).await?;
+    finalization(ReceivePhase::Verifying(size));
+    let mut saved = File::open(path).await?;
+    if saved.metadata().await?.len() != size {
+        return Err("file length mismatch".into());
+    }
+    let actual = hash_exact_report(&mut saved, size, |n| {
+        finalization(ReceivePhase::VerifiedBytes(n))
+    }).await?;
     verify(expected, actual)?;
     Ok(actual)
 }
@@ -285,6 +395,115 @@ pub async fn run() -> Result<()> {
 #[cfg(test)]
 mod exact_hash_tests {
     use super::*;
+
+    // Same production stream functions, same incompressible fixture and full
+    // integrity/sync policy. Capacity is injectable only in this private QA
+    // harness; the app has no buffer override or security-policy switch.
+    #[tokio::test]
+    #[ignore = "explicit disk throughput benchmark"]
+    async fn measured_buffer_matrix() -> Result<()> {
+        let dir=std::env::current_dir()?.join(format!("buffer-qa-{}-{}",std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()));
+        tokio::fs::create_dir(&dir).await?;
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}
+        }
+        let _cleanup=Cleanup(dir.clone());
+        let size=256*1048576;
+        let src=dir.join("source.bin");
+        let digest=fixture(&src,size).await?;
+        println!("run,buffer_kib,bytes,payload_and_handshake_s,sync_s,readback_and_ack_s,total_s,mib_s,result");
+        for run in 0..3 {
+            for offset in 0..3 {
+                let capacity=BLOCK << ((run+offset)%3);
+                let dst=dir.join(format!("{run}-{capacity}.bin"));
+                let (cc,sc)=tls_configs()?;
+                let listener=TcpListener::bind("127.0.0.1:0").await?;
+                let addr=listener.local_addr()?;
+                let acceptor=tokio_rustls::TlsAcceptor::from(Arc::new(sc));
+                let connector=tokio_rustls::TlsConnector::from(Arc::new(cc));
+                let start=Instant::now();
+                let server=async {
+                    let (socket,_)=listener.accept().await?;
+                    let mut stream=acceptor.accept(socket).await?;
+                    let mut synced_at=None;
+                    let mut verify_at=None;
+                    let actual=receive_buffered(&mut stream,&dst,size,digest,|_|{},|phase|{
+                        match phase {
+                            ReceivePhase::Syncing => synced_at=Some(Instant::now()),
+                            ReceivePhase::Verifying(_) => verify_at=Some(Instant::now()),
+                            ReceivePhase::VerifiedBytes(_) => {}
+                        }
+                    },capacity).await?;
+                    stream.write_all(&actual).await?;
+                    stream.flush().await?;
+                    Ok::<_,Box<dyn std::error::Error+Send+Sync>>((synced_at.ok_or("missing sync timestamp")?,verify_at.ok_or("missing verify timestamp")?))
+                };
+                let client=async {
+                    let mut stream=connector.connect(ServerName::try_from("localhost")?,TcpStream::connect(addr).await?).await?;
+                    send_buffered(&mut stream,File::open(&src).await?,size,digest,|_|{},capacity).await?;
+                    let mut actual=[0;32];stream.read_exact(&mut actual).await?;
+                    verify(digest,actual)
+                };
+                let ((sync,verify_at),())=tokio::time::timeout(Duration::from_secs(300),async{
+                    tokio::try_join!(server,client)
+                }).await??;
+                let end=Instant::now();
+                let total=end.duration_since(start).as_secs_f64();
+                println!("{},{},{},{:.6},{:.6},{:.6},{:.6},{:.2},verified",run+1,capacity/1024,size,
+                    sync.duration_since(start).as_secs_f64(),verify_at.duration_since(sync).as_secs_f64(),
+                    end.duration_since(verify_at).as_secs_f64(),total,size as f64/1048576.0/total);
+                tokio::fs::remove_file(dst).await?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_buffer_policy_is_bounded() {
+        assert_eq!(transfer_block(0), 1);
+        assert_eq!(transfer_block(1), 1);
+        assert_eq!(transfer_block(262145), BLOCK);
+        assert_eq!(transfer_block(16 * 1048576), 2 * BLOCK);
+        assert_eq!(transfer_block(256 * 1048576), 4 * BLOCK);
+        assert_eq!(transfer_block(u64::MAX), 4 * BLOCK);
+    }
+
+    #[tokio::test]
+    async fn pipelined_disk_roundtrip_preserves_tail_and_empty() {
+        let dir = std::env::temp_dir().join(format!(
+            "sendnear-pipeline-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        tokio::fs::create_dir(&dir).await.unwrap();
+        for size in [0, 1, (BLOCK * 3 + 19) as u64, 16 * 1048576 + 3] {
+            let src = dir.join(format!("source-{size}"));
+            let dst = dir.join(format!("destination-{size}"));
+            let digest = fixture(&src, size).await.unwrap();
+            let (mut a, mut b) = tokio::io::duplex(64 * 1024);
+            let mut sent = 0;
+            let mut received = 0;
+            let mut verified = 0;
+            let mut phase = 0;
+            tokio::try_join!(
+                async { send_report(&mut a, &src, size, digest, |n| sent += n).await },
+                async {
+                    receive_report_verified(&mut b, &dst, size, digest, |n| received += n, |event| {
+                        match event {
+                            ReceivePhase::Syncing => { assert_eq!(phase, 0); phase = 1; }
+                            ReceivePhase::Verifying(total) => { assert_eq!(phase, 1); assert_eq!(total, size); phase = 2; }
+                            ReceivePhase::VerifiedBytes(n) => { assert_eq!(phase, 2); verified += n; }
+                        }
+                    }).await?;
+                    Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+                },
+            ).unwrap();
+            assert_eq!((sent, received, verified, phase), (size, size, size, 2));
+            assert_eq!(tokio::fs::read(&src).await.unwrap(), tokio::fs::read(&dst).await.unwrap());
+        }
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
 
     #[tokio::test]
     async fn accepts_exact_and_empty_inputs() {
