@@ -40,6 +40,8 @@ jobs:
         run: dotnet run --project scripts/eta-windows-test/EtaTest.csproj --configuration Release -- scripts/eta-vectors.csv
       - name: Verify preference durability and folder privacy
         run: dotnet run --project scripts/atomic-preferences-test/AtomicTest.csproj --configuration Release
+      - name: Verify Windows destination publication
+        run: dotnet run --project scripts/publication-windows-test/PublicationTest.csproj --configuration Release
       - name: Verify Android pure Java policy and ETA
         shell: pwsh
         run: |
@@ -47,11 +49,15 @@ jobs:
           New-Item -ItemType Directory -Force $classes | Out-Null
           $src = 'apps/android-preview/src/com/sendnear/preview'
           $tests = 'apps/android-preview/tests/com/sendnear/preview'
-          javac -d $classes "$src/TransferEstimate.java" "$src/FolderSelectionPolicy.java" "$tests/TransferEstimateTest.java" "$tests/FolderSelectionPolicyTest.java"
+          javac -d $classes "$src/TransferEstimate.java" "$src/FolderSelectionPolicy.java" "$tests/TransferEstimateTest.java" "$tests/FolderSelectionPolicyTest.java" "$src/ExactPublication.java" "$src/TransferMotion.java" "$tests/ExactPublicationTest.java" "$tests/TransferMotionTest.java"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           java -cp $classes com.sendnear.preview.TransferEstimateTest scripts/eta-vectors.csv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           java -cp $classes com.sendnear.preview.FolderSelectionPolicyTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          java -cp $classes com.sendnear.preview.ExactPublicationTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          java -cp $classes com.sendnear.preview.TransferMotionTest
           exit $LASTEXITCODE
       - name: Verify locked dependency advisories
         run: python scripts/audit_locked_dependencies.py
