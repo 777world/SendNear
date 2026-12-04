@@ -14,6 +14,10 @@ For a privately provisioned release keystore outside the repository, record its 
 
 Build a clean release payload into `dist/SendNear-release-candidate-win-x64`, with source symbols and local QA material excluded. Verify the engine and package hashes, required WinUI resources, dependency inventory and notices. Provision a trusted publisher code-signing certificate in the signing account's certificate store. Run `scripts/Sign-WindowsRelease.ps1` for the application executable, managed assembly and engine DLL, explicitly supplying the certificate thumbprint, trusted Windows SDK SignTool and HTTPS RFC 3161 timestamp URL. It validates the signer, signature and timestamp before replacing the unsigned candidate file. Regenerate the installer payload and owned-file list from the signed payload, then sign the installer and test install, upgrade and uninstall on a clean isolated Windows system. The historical internal installer is not a release package.
 
+## Final artifact verification
+
+After the permanent Android application identifier, version and target policy are selected, run python scripts/verify_release_artifacts.py --help. Supply the signed APK, signed Windows application, signed engine and signed installer; the paths to official build tools and Java; expected public signer SHA-256 fingerprints; and the approved minimum Android target SDK. The verifier checks manifest identity and non-debug status, APK v2/v3 signature, alignment, both native ABIs, Windows Authenticode and timestamp, and writes a new checksum manifest only if every check passes. It accepts no signing credentials. It deliberately rejects preview application IDs and internal versions. This verification is not a substitute for matching source, independent security review or installation testing.
+
 ## Release gates
 
 Do not distribute until independent review, complete real-device interruption/resume coverage, storage/permission fault tests, dependency and binary inventory, installation lifecycle, signature verification and a versioned update policy pass. Publish only intentionally approved signed artifacts and matching checksums. No automatic public upload is configured.

@@ -526,26 +526,25 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         #[cfg(target_os="android")]
         if e.len()==1 && req["approved_count"]==1 && req["approved_bytes"].as_u64()==Some(e[0].1) {
             let (name,size,hash)=&e[0];
-            if !name.contains('/') && !name.starts_with('.') {
-                if let Some(file)=super::android_destination::prepare(name,*size,*hash)?{
-                    s.write_u8(1).await?;
-                    s.flush().await?;
-                    disk::receive_open_verified(s,file,*size,*hash,super::progress::advance,|event|{
-                        match event{
-                            disk::ReceivePhase::Syncing=>super::progress::phase(4),
-                            disk::ReceivePhase::Verifying(total)=>super::progress::verify_start(total),
-                            disk::ReceivePhase::VerifiedBytes(bytes)=>super::progress::verify_advance(bytes),
-                        }
-                    }).await?;
-                    // Seal the cancellation boundary before publishing. Never report
-                    // a cancellation after the verified destination became visible.
-                    super::progress::seal()?;
-                    super::progress::phase(4);
-                    let row=super::android_destination::complete()?;
-                    s.write_all(hash).await.map_err(|e|format!("Verified file acknowledgement write failed: {e}"))?;
-                    s.flush().await?;
-                    return Ok(json!({"count":1,"bytes":size,"message":"File received and published","direct_publication":row}));
-                }
+            if !name.contains('/') && !name.starts_with('.')
+                && let Some(file)=super::android_destination::prepare(name,*size,*hash)?{
+                s.write_u8(1).await?;
+                s.flush().await?;
+                disk::receive_open_verified(s,file,*size,*hash,super::progress::advance,|event|{
+                    match event{
+                        disk::ReceivePhase::Syncing=>super::progress::phase(4),
+                        disk::ReceivePhase::Verifying(total)=>super::progress::verify_start(total),
+                        disk::ReceivePhase::VerifiedBytes(bytes)=>super::progress::verify_advance(bytes),
+                    }
+                }).await?;
+                // Seal the cancellation boundary before publishing. Never report
+                // a cancellation after the verified destination became visible.
+                super::progress::seal()?;
+                super::progress::phase(4);
+                let row=super::android_destination::complete()?;
+                s.write_all(hash).await.map_err(|e|format!("Verified file acknowledgement write failed: {e}"))?;
+                s.flush().await?;
+                return Ok(json!({"count":1,"bytes":size,"message":"File received and published","direct_publication":row}));
             }
         }
         // Only a locally supplied request can choose the Windows receive directory.

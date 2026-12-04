@@ -28,6 +28,7 @@ public final class DestinationRecoveryTest extends Instrumentation {
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
+            check("ranchu".equals(Build.HARDWARE)||"goldfish".equals(Build.HARDWARE),"emulator required");
             Context ctx=getTargetContext();ContentResolver resolver=ctx.getContentResolver();
             SharedPreferences prefs=ctx.getSharedPreferences("published-inbox-v1",Context.MODE_PRIVATE);
             String token=arguments.getString("token","");check(token.matches("[a-f0-9]{32}"),"unique fixture required");

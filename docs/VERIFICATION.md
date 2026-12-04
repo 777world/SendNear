@@ -41,3 +41,15 @@ End-to-end destination confinement including final publication, crash/retry reco
 ## Native interface and destination hardening
 
 The subsequent internal revision passed 43 native regression tests and strict static analysis. The Windows publication tree and Android exact-length publication tests passed, as did 2,929 deterministic motion geometry samples. Both platform builds completed. Physical Android reception of a synthetic 1 GiB file took 77.73 seconds to verified publication; the sampled payload rate was 20.3 MiB/s. Windows received a separate 1 GiB synthetic file in 19.44 seconds in a PC-local test. Independent SHA-256 matched both. The Android progress card remained visible while navigating during reception. These are not matched benchmark conditions. Reverse transfer and recovery fault injection for this revision remain unverified. No production release is implied.
+
+## Direct destination and interruption recovery
+
+The single-flat-file Android automatic-destination path streams into a pending MediaStore descriptor after authenticated manifest validation. Synchronization and complete BLAKE3 readback precede publication; the sender acknowledgement follows the committed destination and history. Other supported destinations retain private verified staging. The conservative receive-space admission check remains in effect.
+
+Two encrypted 128 MiB Android emulator transfers completed in 4.65 and 5.21 seconds with independent SHA-256 matches. The receiver logged that no staging copy was used. These are emulator smoke tests, not controlled throughput comparisons or physical-phone measurements.
+
+An actual process interruption left a hidden allocation; recovery discarded that known incomplete test allocation. Separate instrumented process-death tests passed for full and truncated hidden files, same-URI publication of reverified bytes, and idempotent recovery. The isolated native journal experiment also passed a TCP disconnect and resume with a retained 2 MiB checkpoint and an independently verified complete 8 MiB file. Production app byte-offset resume is not yet integrated.
+
+The host native suite and strict static analysis passed; the Android x86_64 and arm64 library targets also passed strict static analysis. A complete registry-version advisory scan found zero matching advisories across 156 locked versions at the time of the scan. This does not establish the absence of vulnerabilities. An independent reviewer and a broader runtime failure matrix remain required.
+
+Internal builds are not production signed. Separate release candidate build and verification scripts are provided; no store-ready release, publisher credential, installer lifecycle certification or external distribution has been completed.
