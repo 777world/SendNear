@@ -5,6 +5,8 @@ public final class Engine {
     private Engine() {}
     static native String runNative(String privateDirectory, String mode);
     public static native String requestNative(String privateDirectory, String request);
+    static native String receiveNative(String privateDirectory,String request,DirectReceive destination);
+    static native boolean verifyDestinationNative(int fd,long size,String hash);
     public static native boolean stopPresence();
     static native long[] progress();
     static native boolean cancel();

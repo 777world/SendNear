@@ -268,14 +268,15 @@ public final class MainActivity extends Activity {
     }
     private void saveForm(){if(address!=null){endpoint=address.getText().toString().trim();listener=listen.isChecked();getPreferences(0).edit().putString("endpoint",endpoint).putBoolean("listen",listener).apply();}address=null;listen=null;}
     private JSONObject obj(String op){JSONObject j=new JSONObject();try{j.put("op",op);}catch(Exception e){throw new RuntimeException(e);}return j;}
-    private JSONObject request(JSONObject req)throws Exception{
+    private JSONObject request(JSONObject req)throws Exception{return request(req,null);}
+    private JSONObject request(JSONObject req,DirectReceive destination)throws Exception{
         android.net.wifi.WifiManager.MulticastLock lock=null;
         try{
             if("discover".equals(req.optString("op"))||"nearby".equals(req.optString("op"))||"presence_start".equals(req.optString("op"))||(req.optString("op").startsWith("offer_")&&!req.optString("op").equals("offer_inbox"))||req.optBoolean("listen")){
                 android.net.wifi.WifiManager wifi=(android.net.wifi.WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);
                 if(wifi!=null){lock=wifi.createMulticastLock("SendNear-discovery");lock.setReferenceCounted(false);lock.acquire();}
             }
-            String raw=Engine.requestNative(appRoot.getAbsolutePath(),req.toString());JSONObject result=new JSONObject(raw);
+            String raw=destination==null?Engine.requestNative(appRoot.getAbsolutePath(),req.toString()):Engine.receiveNative(appRoot.getAbsolutePath(),req.toString(),destination);JSONObject result=new JSONObject(raw);
             if(!result.optBoolean("ok"))throw new IOException(result.optString("error","Operation failed"));return result.getJSONObject("data");
         }finally{if(lock!=null&&lock.isHeld())lock.release();}
     }
@@ -484,8 +485,17 @@ public final class MainActivity extends Activity {
         perform(()->{long bytes=offer.optLong("bytes",-1);if(bytes<0||bytes>Math.max(0,(appRoot.getUsableSpace()-128L*1024*1024)/2))throw new IOException("Not enough free space to receive and safely publish this batch");
             JSONObject q=obj("offer_accept");q.put("offer",offer);q.put("quick",quick);q.put("qr_auto",qrAuto);
             long started=android.os.SystemClock.elapsedRealtime();
-            JSONObject received=request(q);
+            JSONObject received;
+            try(DirectReceive direct=count==1?sharedInbox.directReceive(key,bytes,(phase,done,total)->{saving=new SavingProgress(phase,done,total);}):null){
+                received=request(q,direct);
+            }
             android.util.Log.i("SendNearPerf","native receive "+(android.os.SystemClock.elapsedRealtime()-started)+" ms");
+            JSONObject directRow=received.optJSONObject("direct_publication");
+            if(directRow!=null){
+                saved.add(directRow);
+                android.util.Log.i("SendNearPerf","verified direct destination; no staging copy");
+                return "Received 1 file(s) · saved to phone";
+            }
             long publishing=android.os.SystemClock.elapsedRealtime();saving=new SavingProgress("Preparing to save",0,0);
             String result=sharedInbox.publishBatch(received,saved,(phase,done,total)->{saving=new SavingProgress(phase,done,total);});
             android.util.Log.i("SendNearPerf","receive publication "+(android.os.SystemClock.elapsedRealtime()-publishing)+" ms");
@@ -974,6 +984,10 @@ public final class MainActivity extends Activity {
         folder.setEnabled(!busy||transferRunning);
         clear.setEnabled(!entries.isEmpty()&&!busy);
         actions.addView(folder,new LinearLayout.LayoutParams(0,-2,1));LinearLayout.LayoutParams gap=new LinearLayout.LayoutParams(0,-2,1);gap.leftMargin=dp(8);actions.addView(clear,gap);add(body,actions,12);
+        if(sharedInbox.hasInterruptedDirect()){
+            Button recover=button("Recover interrupted files",false,()->perform(()->sharedInbox.recoverInterruptedDirect()));
+            recover.setEnabled(!busy);add(body,recover,12);
+        }
         int n=0;
         for(JSONObject row:entries){
             if(n>=historyLimit)break;n++;

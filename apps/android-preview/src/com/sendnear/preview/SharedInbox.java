@@ -29,6 +29,12 @@ public final class SharedInbox {
         inbox=new File(root,"received");
         records=context.getSharedPreferences("published-inbox-v1",Context.MODE_PRIVATE);
     }
+    DirectReceive directReceive(String session,long size,PublicationProgress progress){
+        if(Build.VERSION.SDK_INT<29||!records.getString("destination","").isEmpty())return null;
+        return new DirectReceive(resolver,records,session,size,progress);
+    }
+    boolean hasInterruptedDirect(){return DirectReceive.hasPending(records);}
+    String recoverInterruptedDirect()throws Exception{return DirectReceive.recover(resolver,records);}
     String destinationLabel(){String value=records.getString("destination","");return value.isEmpty()?"Automatic: Downloads, Pictures and Videos / SendNear":"Custom folder: "+Uri.parse(value).getLastPathSegment();}
     synchronized void setDestination(Uri tree,int flags)throws Exception{
         if(tree==null){if(!records.edit().remove("destination").commit())throw new IOException("Cannot reset destination");return;}
@@ -72,7 +78,7 @@ public final class SharedInbox {
     java.util.ArrayList<JSONObject> history(){
         java.util.ArrayList<JSONObject> rows=new java.util.ArrayList<>();
         for(java.util.Map.Entry<String,?> entry:records.getAll().entrySet()){
-            if(entry.getKey().startsWith("publication:")||!(entry.getValue() instanceof String))continue;
+            if(DirectReceive.isPendingKey(entry.getKey())||entry.getKey().startsWith("publication:")||!(entry.getValue() instanceof String))continue;
             try{JSONObject row=new JSONObject((String)entry.getValue());
                 if(!row.has("name")||!row.has("bytes")||!row.has("uri"))continue;
                 if(!records.getBoolean("hidden:"+entry.getKey(),false)){row.put("historyKey",entry.getKey());rows.add(row);}

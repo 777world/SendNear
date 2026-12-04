@@ -172,6 +172,8 @@ mod control;
 mod discovery;
 mod disk;
 mod owned_stage;
+#[cfg(target_os="android")]
+mod android_destination;
 mod file_peer;
 mod journal;
 mod offer;

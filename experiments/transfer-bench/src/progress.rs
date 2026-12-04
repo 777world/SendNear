@@ -13,6 +13,10 @@ impl CancelGuard {
 }
 impl Drop for CancelGuard{fn drop(&mut self){TRANSFER.store(0,Ordering::Release);}}
 pub(super) fn cancel()->bool{TRANSFER.compare_exchange(1,2,Ordering::AcqRel,Ordering::Acquire).is_ok()}
+#[cfg(target_os="android")]
+pub(super) fn seal()->Result<()>{
+    TRANSFER.compare_exchange(1,4,Ordering::AcqRel,Ordering::Acquire).map(|_|()).map_err(|_|"Transfer cancelled before publication".into())
+}
 pub(super) fn reject()->bool{TRANSFER.compare_exchange(1,3,Ordering::AcqRel,Ordering::Acquire).is_ok()}
 pub(super) async fn cancelled()->&'static str{loop{match TRANSFER.load(Ordering::Acquire){2=>return "Transfer cancelled",3=>return "Receiver declined transfer",_=>tokio::time::sleep(std::time::Duration::from_millis(40)).await}}}
 
