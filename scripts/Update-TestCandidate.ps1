@@ -23,9 +23,12 @@ if($p){
     $setting=$nodes|Where-Object{$_.Current.Name -eq 'Settings' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button}|Select-Object -First 1
     $setting.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 450
-    $tray=$el.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)|Where-Object{$_.Current.Name -eq 'Keep running in notification area'}|Select-Object -First 1
+    # New Settings navigation; older builds retain a single settings page.
+    $desktop=$el.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)|Where-Object{$_.Current.Name -eq 'Desktop integration' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button}|Select-Object -First 1
+    if($desktop){$desktop.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke();Start-Sleep -Milliseconds 450}
+    $tray=$el.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)|Where-Object{$_.Current.Name -eq 'Keep running in notification area' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button}|Select-Object -First 1
     $wasOn=$false
-    if($tray){$t=$tray.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern);$wasOn=$t.Current.ToggleState -eq 'On';if($wasOn){$t.Toggle()}}
+    if($tray){$t=$tray.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern);$wasOn=$t.Current.ToggleState -eq 'On';if($wasOn){$t.Toggle(); $deadline=(Get-Date).AddSeconds(5); do {Start-Sleep -Milliseconds 150; $saved=(Get-Content (Join-Path $env:LOCALAPPDATA 'SendNear\Beta\tray.txt') -Raw).Trim()} while($saved -ne 'false' -and (Get-Date) -lt $deadline); if($saved -ne 'false'){throw 'Tray disable did not persist; refusing close.'}}}
     if(!$p.CloseMainWindow() -or !$p.WaitForExit(10000)){throw 'Old app did not close gracefully.'}
     if($wasOn){[IO.File]::WriteAllText((Join-Path $env:LOCALAPPDATA 'SendNear\Beta\tray.txt'),'true')}
 }

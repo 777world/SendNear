@@ -8,6 +8,8 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage.Pickers;
@@ -55,11 +57,11 @@ public sealed partial class MainWindow : Window
         }catch(Exception ex){Status.Text=ex.Message;}
     }
     private void AddFeedbackSettings(){
-        if(feedback==null)return;Add(Micro("Notifications & sound"));BeginCard();
+        if(feedback==null)return;SettingsSection("Notifications & sound");
         void Toggle(string label,string key,bool fallback=true){var t=new ToggleSwitch{Header=label,IsOn=feedback.Get(key,fallback)};t.Toggled+=(s,e)=>{try{feedback.Set(key,t.IsOn);}catch(Exception ex){Status.Text=ex.Message;}};Add(t);}
         Toggle("System notifications","system");Toggle("In-app banners","banners");Toggle("Notification sounds","sounds");Toggle("Silent mode","silent",false);
-        var volume=new Slider{Header="Sound volume",Minimum=0,Maximum=100,StepFrequency=1,Value=feedback.Volume};volume.ValueChanged+=(s,e)=>{try{feedback.SetVolume((int)e.NewValue);}catch(Exception ex){Status.Text=ex.Message;}};Add(volume);
-        for(int i=0;i<Feedback.Events.Length;i++){string evt=Feedback.Events[i],label=Feedback.Labels[i];var row=new Grid{ColumnSpacing=12};row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});row.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});var t=new ToggleSwitch{Header=label,IsOn=feedback.Get("event."+evt)};t.Toggled+=(s,e)=>feedback.Set("event."+evt,t.IsOn);row.Children.Add(t);var preview=Button("Preview",(s,e)=>feedback.Preview(evt));Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(preview,"Preview "+label+" sound");Grid.SetColumn(preview,1);row.Children.Add(preview);Add(row);}
+        var volume=new Slider{Header="Sound volume",Minimum=0,Maximum=100,StepFrequency=1,Value=feedback.Volume,MaxWidth=360,HorizontalAlignment=HorizontalAlignment.Left};volume.Resources["SliderTrackValueFill"]=Tone("accent");volume.Resources["SliderThumbBackground"]=Tone("accent");volume.ValueChanged+=(s,e)=>{try{feedback.SetVolume((int)e.NewValue);}catch(Exception ex){Status.Text=ex.Message;}};Add(volume);
+        for(int i=0;i<Feedback.Events.Length;i++){string evt=Feedback.Events[i],label=Feedback.Labels[i];var row=new Grid{ColumnSpacing=12};row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});row.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});var t=new ToggleSwitch{IsOn=feedback.Get("event."+evt),HorizontalAlignment=HorizontalAlignment.Right};Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(t,label);t.Toggled+=(s,e)=>feedback.Set("event."+evt,t.IsOn);row.Children.Add(SettingRow(label,t));var preview=Button("Preview",(s,e)=>feedback.Preview(evt));Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(preview,"Preview "+label+" sound");Grid.SetColumn(preview,1);row.Children.Add(preview);Add(row);}
         Add(Text("Sound previews respect Windows notification availability and quiet states.",12));if(feedback.Error!="")Add(Text("System notification status: "+feedback.Error,12));EndCard();
     }
 
@@ -157,11 +159,11 @@ public sealed partial class MainWindow : Window
         }catch(Exception ex){Status.Text=ex.Message;}finally{offerDialog=false;}
     }
     private void AddIntegrationSettings(){
-        Add(Micro("Desktop integration"));
+        SettingsSection("Desktop integration");
         var trayToggle=new ToggleSwitch{Header=L("Keep running in notification area"),IsOn=tray!=null,IsEnabled=!busy};trayToggle.Toggled+=(s,e)=>{if(trayToggle.IsOn==(tray!=null))return;try{EnableTray(trayToggle.IsOn);SetPref("tray",trayToggle.IsOn?"true":"false");}catch(Exception ex){Status.Text=ex.Message;trayToggle.IsOn=tray!=null;}};Add(trayToggle);
         var start=new ToggleSwitch{Header=L("Launch at Windows sign-in"),IsOn=StartupEnabled(),IsEnabled=!busy&&IsInstalled};start.Toggled+=(s,e)=>{if(start.IsOn==StartupEnabled())return;try{SetStartup(start.IsOn);}catch(Exception ex){Status.Text=ex.Message;start.IsOn=StartupEnabled();}};Add(start);
         var menu=new ToggleSwitch{Header=L("Send from Explorer context menu"),IsOn=ContextEnabled(),IsEnabled=!busy&&IsInstalled};menu.Toggled+=(s,e)=>{if(menu.IsOn==ContextEnabled())return;try{SetContext(menu.IsOn);}catch(Exception ex){Status.Text=ex.Message;menu.IsOn=ContextEnabled();}};Add(menu);
-        if(!IsInstalled)Add(Text("Startup and Explorer integration are available from the installed app.",12));
+        if(!IsInstalled)Add(Text("Startup and Explorer integration are available from the installed app.",12));EndCard();
     }
     private readonly HashSet<string> receiveLocations=new(StringComparer.OrdinalIgnoreCase);
     private string ReceiveDirectory=>receiveOverride==""?DefaultReceiveDirectory:receiveOverride;
@@ -242,7 +244,8 @@ public sealed partial class MainWindow : Window
         Shell.ActualThemeChanged+=(s,e)=>{UpdateChrome();if(!busy){SaveForm();Render();}};
         if(File.Exists(Path.Combine(root,"appearance.txt"))&&Enum.TryParse<ElementTheme>(File.ReadAllText(Path.Combine(root,"appearance.txt")),out var mode))Shell.RequestedTheme=mode;
         UpdateChrome();
-        Shell.SizeChanged+=(s,e)=>{DockColumn.Width=new GridLength(e.NewSize.Width<720?180:246);RailColumn.Width=new GridLength(e.NewSize.Width>=1280?320:0);RailSurface.Visibility=e.NewSize.Width>=1280?Visibility.Visible:Visibility.Collapsed;Body.Padding=new Thickness(e.NewSize.Width<720?12:20);};
+        Shell.SizeChanged+=(s,e)=>{DockColumn.Width=new GridLength(e.NewSize.Width<720?180:246);UpdateTransferRail();Body.Padding=new Thickness(e.NewSize.Width<720?12:24);};
+        StageScroll.SizeChanged+=(s,e)=>UpdateBodyWidth();
         Directory.CreateDirectory(root);LoadFavorites();if(File.Exists(Path.Combine(root,"animations.txt"))&&bool.TryParse(File.ReadAllText(Path.Combine(root,"animations.txt")),out var motion))animations=motion;if(File.Exists(Path.Combine(root,"visibility.txt"))&&bool.TryParse(File.ReadAllText(Path.Combine(root,"visibility.txt")),out var shown))visible=shown;Render();_ = Refresh();
         discoveryTimer=DispatcherQueue.CreateTimer();discoveryTimer.Interval=TimeSpan.FromSeconds(3);discoveryTimer.Tick+=async(s,e)=>{if(!busy&&!offerDialog){DrainExternalSelection();if(!pickerOpen)await RefreshNearby();}};discoveryTimer.Start();inboxTimer=DispatcherQueue.CreateTimer();inboxTimer.Interval=TimeSpan.FromMilliseconds(250);inboxTimer.Tick+=async(s,e)=>await CheckInbox();inboxTimer.Start();progressTimer=DispatcherQueue.CreateTimer();progressTimer.Interval=TimeSpan.FromMilliseconds(250);progressTimer.Tick+=(s,e)=>UpdateProgress();progressTimer.Start();AppWindow.Closing+=(s,e)=>{if(!exiting&&tray!=null){e.Cancel=true;HideWindow();}else if(busy){e.Cancel=true;Status.Text="A transfer is active. Close when it finishes.";}};if(Pref("tray")=="true")try{EnableTray(true);}catch(Exception ex){Status.Text=ex.Message;}Closed+=(s,e)=>{feedback?.Dispose();tray?.Dispose();discoveryTimer.Stop();inboxTimer?.Stop();progressTimer.Stop();if(!busy){foreach(var path in ownedTextFiles.ToArray())ReleaseText(path);}_ = Task.Run(()=>StopPresence());};
     }
@@ -269,17 +272,48 @@ public sealed partial class MainWindow : Window
         string detail=p[0] switch {1=>"Waiting for acceptance",2=>"Preparing and authenticating",4=>receivingTransfer?"Finalizing received file":"Waiting for receiver verification",3 when p[1]>=p[2]=>receivingTransfer?"Finalizing received file":"Waiting for receiver verification",5=>$"Verifying current file · {p[1]/1048576.0:F2} / {p[2]/1048576.0:F2} MiB",_=>$"{p[1]/1048576.0:F2} / {p[2]/1048576.0:F2} MiB"};
         if(!BusyBar.IsIndeterminate)detail+=SpeedText(p[0],p[1],p[2]);else ResetRate();
         if(cancelRequested)detail="Cancelling transfer…";if(ProgressDetail.Text!=detail)ProgressDetail.Text=detail;
-        RailProgress.Visibility=pending?Visibility.Collapsed:Visibility.Visible;RailProgress.IsIndeterminate=BusyBar.IsIndeterminate;RailProgress.Value=BusyBar.Value;RailState.Text=ProgressDetail.Text;
+        UpdateTransferRail();
+        RailProgress.Visibility=pending?Visibility.Collapsed:Visibility.Visible;RailProgress.IsIndeterminate=BusyBar.IsIndeterminate;RailProgress.Value=BusyBar.Value;RailState.Text=ProgressDetail.Text;RailPercent.Text=TransferPercent.Text;
+        railSignalProgress=p[0]==3&&p[2]>0&&!cancelRequested?Math.Clamp((double)p[1]/p[2],0,1):-1;
+        railSignalUpdate?.Invoke(railSignalProgress);
+        homeSignalUpdate?.Invoke(railSignalProgress);
+    }
+    private bool railDismissed;
+    private double railSignalProgress=-1;
+    private Action<double>? railSignalUpdate;
+    private Action<double>? homeSignalUpdate;
+    private void ToggleTransferRail(object sender,RoutedEventArgs args){
+        if(!busy||!transferCancelable)return;
+        railDismissed=!railDismissed;UpdateTransferRail();
+    }
+    private void UpdateTransferRail(){
+        bool available=busy&&transferCancelable&&Shell.ActualWidth>=1360;
+        bool open=available&&!railDismissed;
+        RailToggle.Visibility=available?Visibility.Visible:Visibility.Collapsed;
+        RailToggle.Background=Tone(open?"accentSoft":"raised");
+        RailToggle.Foreground=Tone(open?"accent":"ink");
+        RailColumn.Width=new GridLength(open?288:0);
+        RailSurface.Visibility=open?Visibility.Visible:Visibility.Collapsed;
+        if(open){
+            RailTitle.Text=TransferHeading.Text;
+            if(RailMotionHost.Child==null){
+                RailMotionHost.Child=CreateTransferSignal(224,SignalShape,false,receivingTransfer,null,update=>railSignalUpdate=update);
+                railSignalUpdate?.Invoke(railSignalProgress);
+            }
+        }else if(RailMotionHost.Child!=null){
+            RailMotionHost.Child=null;railSignalUpdate=null;
+        }
     }
     private void UpdateChrome(){
         bool dark=Shell.ActualTheme==ElementTheme.Dark;
         BrandLockup.Source=new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource(new Uri("ms-appx:///Assets/lockup-horizontal-"+(dark?"light":"dark")+".svg"));
         Shell.Background=Tone("surface");foreach(var b in new[]{TitleSurface,NavSurface,DockSurface,StatusSurface,StageHeader,DestinationSurface,RailSurface}){b.Background=Tone("raised");b.BorderBrush=Tone("line");}
         BuildLabel.Foreground=Tone("muted");Status.Foreground=Tone("secondary");ProgressDetail.Foreground=Tone("secondary");ProgressDetail.FontFamily=new FontFamily("Segoe UI");TransferPanel.Background=Tone("raised");TransferPanel.BorderBrush=Tone("line");TransferHeading.Foreground=Tone("ink");TransferPercent.Foreground=Tone("ink");
-        BusyBar.Foreground=AccentFill();RailProgress.Foreground=AccentFill();
-        foreach(var t in new[]{PageTitle,DestinationName,RailState})t.Foreground=Tone("ink");
+        BusyBar.Foreground=AccentFill();RailProgress.Foreground=AccentFill();Shell.Resources["AccentFillColorDefaultBrush"]=Tone("accent");Shell.Resources["AccentFillColorSecondaryBrush"]=Tone("accent");Shell.Resources["AccentFillColorTertiaryBrush"]=Tone("accentSoft");Shell.Resources["TextOnAccentFillColorPrimaryBrush"]=Tone("accentInk");
+        foreach(var t in new[]{PageTitle,DestinationName,RailState,RailTitle,RailPercent})t.Foreground=Tone("ink");
         foreach(var t in new[]{SelectionSummary,DestinationLabel,RailHeading})t.Foreground=Tone("secondary");
-        DockPair.Background=Tone("raised");DockPair.Foreground=Tone("secondary");DockPair.BorderBrush=Tone("line");
+        DockConnections.BorderBrush=Tone("line");
+        foreach(var action in new[]{DockAddress,DockPair}){action.Background=Tone("raised");action.Foreground=Tone("ink");}
         SendButton.Background=AccentFill();SendButton.Foreground=Tone("accentInk");
         Shell.Resources["ButtonBackgroundPointerOver"]=Tone("sunken");Shell.Resources["ButtonForegroundPointerOver"]=Tone("ink");foreach(string k in new[]{"ToggleSwitchFillOn","ToggleSwitchFillOnPointerOver","ToggleSwitchFillOnPressed","ToggleSwitchStrokeOn","ToggleSwitchStrokeOnPointerOver","ToggleSwitchStrokeOnPressed"})Shell.Resources[k]=Tone("accent");
         var bar=AppWindow.TitleBar;
@@ -342,26 +376,56 @@ public sealed partial class MainWindow : Window
         if(!busy&&!offerDialog&&!pickerOpen&&offers!=null)await ShowOffer(offers);
         if(!busy&&!offerDialog&&!pickerOpen)await ProbeConnections();
     }
-    private void UpdateScanButton(){if(scanButton!=null&&scanButton.IsEnabled==busy)scanButton.IsEnabled=!busy;}
+    private void UpdateScanButton(){
+        if(scanButton!=null){
+            scanButton.IsEnabled=!busy&&!scanning;
+            AutomationProperties.SetItemStatus(scanButton,scanning?L("Scanning…"):"");
+        }
+        if(discoveryHeading!=null)discoveryHeading.Text=L(scanning?"Searching nearby":"No devices nearby");
+        SignalStateChanged?.Invoke();
+    }
     private JsonObject? CurrentDevice(string id)=>nearby.OfType<JsonObject>().FirstOrDefault(d=>d["id"]?.GetValue<string>()==id)??(manualDevice?["id"]?.GetValue<string>()==id?manualDevice:null);
     private void PopulateDevices(){
         if(deviceRows==null)return;
         RememberDevices();
-        if(nearbyCountText!=null){string count=nearby.Count+" devices";if(nearbyCountText.Text!=count)nearbyCountText.Text=count;}
-        if(discoveryEmpty!=null){var state=!favoritesOnly&&nearby.Count==0&&manualDevice==null&&favorites.Count==0?Visibility.Visible:Visibility.Collapsed;if(discoveryEmpty.Visibility!=state)discoveryEmpty.Visibility=state;}
+        var detected=nearby.OfType<JsonObject>().Select(d=>d["id"]!.GetValue<string>()).ToHashSet();
+        if(discoveryEmpty!=null){var state=!favoritesOnly&&nearby.Count==0&&observedDevices.Count==0?Visibility.Visible:Visibility.Collapsed;if(discoveryEmpty.Visibility!=state)discoveryEmpty.Visibility=state;}
         var model=new JsonArray();
-        foreach(var dev in observedDevices.Values){string id=dev["id"]!.GetValue<string>();model.Add(new JsonArray(JsonValue.Create(id),JsonValue.Create(dev["name"]?.GetValue<string>()),JsonValue.Create(dev["platform"]?.GetValue<string>()),JsonValue.Create(CurrentDevice(id)!=null),JsonValue.Create(nearby.OfType<JsonObject>().Any(x=>x["id"]?.GetValue<string>()==id))));}
-        string key=model.ToJsonString()+"|"+selectedDeviceId+"|"+(files.Count>0)+"|"+busy+"|"+peer+"|"+string.Join(",",missedPeers.Select(k=>k.Key+":"+k.Value));
+        foreach(var dev in observedDevices.Values){string id=dev["id"]!.GetValue<string>();model.Add(new JsonArray(JsonValue.Create(id),JsonValue.Create(dev["name"]?.GetValue<string>()),JsonValue.Create(dev["platform"]?.GetValue<string>()),JsonValue.Create(CurrentDevice(id)!=null),JsonValue.Create(detected.Contains(id))));}
+        string key=model.ToJsonString()+"|"+manualDevice?["id"]?.GetValue<string>()+"|"+favoritesOnly+"|"+selectedDeviceId+"|"+(files.Count>0)+"|"+busy+"|"+peer+"|"+string.Join(",",missedPeers.Select(k=>k.Key+":"+k.Value));
         if(key!=renderedDevices){
+            var focused=Shell.XamlRoot==null?null:Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Shell.XamlRoot) as Button;
+            string? focusedTag=focused?.FocusState==FocusState.Keyboard?focused.Tag as string:null;
             renderedDevices=key;deviceRows.Children.Clear();
-            foreach(var remembered in observedDevices.Values.Where(d=>!favoritesOnly||favorites.ContainsKey(d["id"]!.GetValue<string>())).OrderByDescending(d=>favorites.ContainsKey(d["id"]!.GetValue<string>()))){
-                string id=remembered["id"]!.GetValue<string>();var current=CurrentDevice(id);bool online=nearby.OfType<JsonObject>().Any(x=>x["id"]?.GetValue<string>()==id);bool manual=current!=null&&!online;
+            int Section(string id){
+                if(id==manualDevice?["id"]?.GetValue<string>())return 1;
+                if(detected.Contains(id))return 0;
+                return favorites.ContainsKey(id)||id==peer?2:3;
+            }
+            string[] headings={"Nearby devices","Direct connections","Saved devices","Previously seen"};
+            int previous=-1;
+            foreach(var entry in observedDevices.Where(e=>!favoritesOnly||favorites.ContainsKey(e.Key))
+                .OrderBy(e=>Section(e.Key)).ThenByDescending(e=>favorites.ContainsKey(e.Key))){
+                string id=entry.Key;var remembered=entry.Value;var current=CurrentDevice(id);
+                int section=Section(id);bool online=section==0,manual=section==1;
+                if(section!=previous){
+                    var heading=Text(headings[section],12,true);
+                    heading.Margin=new Thickness(2,8,0,0);
+                    AutomationProperties.SetHeadingLevel(heading,Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
+                    deviceRows.Children.Add(heading);previous=section;
+                }
                 var dev=current??remembered;string name=dev["name"]!.GetValue<string>();
-                var detail=online?(id==selectedDeviceId?"Selected \u00b7 nearby":files.Count>0?"Nearby \u00b7 tap to send":"Nearby \u00b7 approval required"):manual?"Manual route \u00b7 verify on send":"Not detected";if(verifiedPeers.ContainsKey(id)){int misses=missedPeers.GetValueOrDefault(id,0);detail=misses>=2?"Connection lost":misses==1?"Checking connection":"Connected · verified";}else if(id==peer)detail=online?"Trusted · nearby":"Trusted · not connected";if(favorites.ContainsKey(id))detail+=" \u00b7 Favorite";
+                var detail=online?(id==selectedDeviceId?"Selected \u00b7 nearby":"Nearby"):manual?"Manual route \u00b7 verify on send":"Not detected";if(verifiedPeers.ContainsKey(id)){int misses=missedPeers.GetValueOrDefault(id,0);detail=misses>=2?"Connection lost":misses==1?"Checking connection":"Connected · verified";}else if(id==peer)detail=online?"Trusted · nearby":"Trusted · not connected";if(favorites.ContainsKey(id))detail+=" \u00b7 Favorite";
                 var row=DeviceCard(name,detail,dev["platform"]?.GetValue<string>()=="phone",current!=null?(s,e)=>{var latest=CurrentDevice(id);if(latest!=null)SelectDestination(latest);}:null);
-                if(current==null)row.Opacity=.65;
+                row.Tag="recipient:"+id;
+                if(row is Button recipient && id==selectedDeviceId){
+                    recipient.Background=Tone("accentSoft");recipient.BorderBrush=Tone("accent");
+                    AutomationProperties.SetItemStatus(recipient,L("Selected"));
+                }
                 var item=new Grid{ColumnSpacing=4};item.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});item.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
-                item.Children.Add(row);var info=Button("Details",async(s,e)=>await PeerDetails(id));info.Content=new FontIcon{Glyph="\uE946",FontSize=16};info.Width=38;info.Padding=new Thickness(4);Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(info,"Details for "+name);ToolTipService.SetToolTip(info,"Device details");Grid.SetColumn(info,1);item.Children.Add(info);deviceRows.Children.Add(item);
+                item.Children.Add(row);var info=Button("Details",async(s,e)=>await PeerDetails(id));info.Content=new FontIcon{Glyph="\uE946",FontSize=16};info.Width=38;info.Padding=new Thickness(4);Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(info,"Details for "+name);ToolTipService.SetToolTip(info,"Device details");info.Tag="details:"+id;Grid.SetColumn(info,1);item.Children.Add(info);deviceRows.Children.Add(item);
+                if(focusedTag==(string)row.Tag)(row as Button??info).Focus(FocusState.Keyboard);
+                else if(focusedTag==(string)info.Tag)info.Focus(FocusState.Keyboard);
             }
         }
         if(favoritesOnly&&favorites.Count==0&&deviceRows.Children.Count==0)deviceRows.Children.Add(Text("No favorites yet. Switch to all devices and open device details to add one.",12));
@@ -369,7 +433,7 @@ public sealed partial class MainWindow : Window
     }
     // The receive hero and gallery/QR previews share the same visibility-aware animation lifecycle.
     // No UI-thread animation callbacks while the window is hidden, minimized or the visual is off-screen.
-    private void BindSignalMotion(FrameworkElement stage,bool animate,string style,double period,List<Action<double>> tracks,bool viewportAware=true){
+    private void BindSignalMotion(FrameworkElement stage,bool animate,string style,double period,List<Action<double>> tracks,bool viewportAware=true,Func<bool>? condition=null){
         if(!animate)return;
         var timer=DispatcherQueue.CreateTimer();
         timer.Interval=TimeSpan.FromMilliseconds(style=="Minimal"?66:16);
@@ -377,7 +441,7 @@ public sealed partial class MainWindow : Window
         var visibilityTokens=new List<(UIElement Element,long Token)>();
         bool loaded=false, inViewport=true;
         void Sync(){
-            bool active=loaded&&inViewport&&Motion&&AppWindow.IsVisible&&
+            bool active=loaded&&inViewport&&Motion&&(condition?.Invoke()??true)&&AppWindow.IsVisible&&
                 !(AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter&&
                   presenter.State==Microsoft.UI.Windowing.OverlappedPresenterState.Minimized);
             for(DependencyObject? p=stage;active&&p!=null;p=VisualTreeHelper.GetParent(p))
@@ -391,7 +455,7 @@ public sealed partial class MainWindow : Window
         timer.Tick+=(s,e)=>{
             // Some window-state changes do not raise a XAML visibility event.
             // Check native state before performing any visual writes.
-            if(!OperatingSystem.IsWindowsVersionAtLeast(10,0,19041)&&!Motion){timer.Stop();return;}
+            if(!Motion||!(condition?.Invoke()??true)){timer.Stop();return;}
             if(!AppWindow.IsVisible||(AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter p&&
                 p.State==Microsoft.UI.Windowing.OverlappedPresenterState.Minimized)){timer.Stop();return;}
             double t=clock.Elapsed.TotalMilliseconds%period/period;
@@ -407,63 +471,98 @@ public sealed partial class MainWindow : Window
             for(DependencyObject? p=stage;p!=null;p=VisualTreeHelper.GetParent(p))
                 if(p is UIElement element)
                     visibilityTokens.Add((element,element.RegisterPropertyChangedCallback(UIElement.VisibilityProperty,(a,b)=>Sync())));
-            AppWindow.Changed+=WindowChanged;Activated+=WindowActivated;if(OperatingSystem.IsWindowsVersionAtLeast(10,0,19041))motionSettings.AnimationsEnabledChanged+=MotionChanged;
+            SignalStateChanged+=Sync;AppWindow.Changed+=WindowChanged;Activated+=WindowActivated;if(OperatingSystem.IsWindowsVersionAtLeast(10,0,19041))motionSettings.AnimationsEnabledChanged+=MotionChanged;
             Sync();
         };
         stage.Unloaded+=(s,e)=>{
             if(!loaded)return;loaded=false;timer.Stop();
-            AppWindow.Changed-=WindowChanged;Activated-=WindowActivated;if(OperatingSystem.IsWindowsVersionAtLeast(10,0,19041))motionSettings.AnimationsEnabledChanged-=MotionChanged;
+            SignalStateChanged-=Sync;AppWindow.Changed-=WindowChanged;Activated-=WindowActivated;if(OperatingSystem.IsWindowsVersionAtLeast(10,0,19041))motionSettings.AnimationsEnabledChanged-=MotionChanged;
             foreach(var entry in visibilityTokens)entry.Element.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty,entry.Token);
             visibilityTokens.Clear();
         };
     }
 
-    // WaveLink: mirrored signal trajectories and counter-flowing packets.
-    private FrameworkElement CreateOrbit(double size,bool animate=true,string? shapeOverride=null){
-        string shape=shapeOverride??SignalShape;if(shape!="WaveLink")return CreateSignalVariant(size,animate,shape);
-        var stage=new Canvas{Width=size,Height=size*.64,HorizontalAlignment=HorizontalAlignment.Center};
-        double left=size*.13,w=size*.74,y=size*.32,h=size*.22;
-        double Curve(double t)=>Math.Sin(t*Math.PI)*Math.Sin(t*2*Math.PI);
-        string style=AnimationStyle;double period=style=="Minimal"?4200:style=="Pulse"?3000:2400;
-        var tracks=new List<Action<double>>();
-        void Track(DependencyObject target,string property,Func<double,double> value,int samples=48){
-            tracks.Add(t=>{double v=value(t);if(target is CompositeTransform c){switch(property){case "TranslateX":c.TranslateX=v;break;case "TranslateY":c.TranslateY=v;break;case "ScaleX":c.ScaleX=v;break;case "ScaleY":c.ScaleY=v;break;}}else if(target is UIElement e&&property=="Opacity")e.Opacity=v;});
+    // Directional device-to-device illustration. Preview time is never used as transfer progress.
+    private FrameworkElement CreateOrbit(double size,bool animate=true,string? shapeOverride=null,Func<bool>? condition=null)
+        =>CreateTransferSignal(size,shapeOverride??SignalShape,animate,true,condition);
+    private FrameworkElement CreateTransferSignal(double size,string shape,bool animate,bool incoming,Func<bool>? condition=null,Action<Action<double>>? bindProgress=null,bool ready=false){
+        var stage=new Canvas{Width=size,Height=size*.64,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false};
+        double U(double v)=>v*size;
+        var ink=Tone("secondary");var accent=Tone("accent");var fill=AccentFill();
+        void Place(FrameworkElement e,double x,double y){Canvas.SetLeft(e,U(x));Canvas.SetTop(e,U(y));stage.Children.Add(e);}
+        Border Block(double x,double y,double w,double h,double radius,Brush? bg=null,Brush? stroke=null,double opacity=1){
+            var e=new Border{Width=U(w),Height=U(h),CornerRadius=new CornerRadius(U(radius)),Background=bg,BorderBrush=stroke,BorderThickness=stroke==null?new Thickness(0):new Thickness(Math.Max(1,U(.007))),Opacity=opacity};
+            Place(e,x,y);return e;
         }
-        foreach(int sign in new[]{-1,1}){
-            var path=new Microsoft.UI.Xaml.Shapes.Polyline{Stroke=Tone("accent"),Opacity=.23,StrokeThickness=Math.Max(1,size*.012),StrokeLineJoin=PenLineJoin.Round,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round};
-            for(int k=0;k<=40;k++){double t=k/40d;path.Points.Add(new Windows.Foundation.Point(left+w*t,y+sign*h*Curve(t)));}
-            stage.Children.Add(path);
+        void Line(double x1,double y1,double x2,double y2,Brush color,double alpha=.45,double weight=.008){
+            var e=new Microsoft.UI.Xaml.Shapes.Line{X1=U(x1),Y1=U(y1),X2=U(x2),Y2=U(y2),Stroke=color,StrokeThickness=Math.Max(1,U(weight)),Opacity=alpha,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round};stage.Children.Add(e);
         }
-        var halo=new Border{Width=size*.21,Height=size*.21,Background=AccentFill(),Opacity=.08,CornerRadius=new CornerRadius(size*.034),RenderTransformOrigin=new Windows.Foundation.Point(.5,.5)};
-        var haloTransform=new CompositeTransform();halo.RenderTransform=haloTransform;Canvas.SetLeft(halo,size*.395);Canvas.SetTop(halo,y-size*.105);stage.Children.Add(halo);
-        double Breath(double t)=>.5-.5*Math.Cos(t*2*Math.PI);
-        Track(halo,"Opacity",t=>.055+.06*Breath(t),24);Track(haloTransform,"ScaleX",t=>.9+.17*Breath(t),24);Track(haloTransform,"ScaleY",t=>.9+.17*Breath(t),24);
-        var core=new Border{Width=size*.076,Height=size*.076,CornerRadius=new CornerRadius(size*.014),Background=AccentFill(),Opacity=.84,RenderTransformOrigin=new Windows.Foundation.Point(.5,.5),RenderTransform=new RotateTransform{Angle=45}};
-        Canvas.SetLeft(core,size*.462);Canvas.SetTop(core,y-size*.038);stage.Children.Add(core);
-        for(int i=0;i<2;i++){
-            double cx=left+i*w,r=size*.061;
-            var endpoint=new Border{Width=2*r,Height=2*r,CornerRadius=new CornerRadius(size*.021),BorderBrush=Tone("line"),BorderThickness=new Thickness(Math.Max(1,size*.012))};Canvas.SetLeft(endpoint,cx-r);Canvas.SetTop(endpoint,y-r);stage.Children.Add(endpoint);
-            var dot=new Microsoft.UI.Xaml.Shapes.Ellipse{Width=size*.032,Height=size*.032,Fill=AccentFill(),Opacity=.67};Canvas.SetLeft(dot,cx-size*.016);Canvas.SetTop(dot,y-size*.016);stage.Children.Add(dot);
+        // The endpoints identify the source and destination without implying a relay server.
+        double phoneX=incoming?.055:.775,pcX=incoming?.73:.035;
+        Block(phoneX,.175,.17,.29,.032,Tone("raised"),ink);
+        Block(phoneX+.026,.207,.118,.213,.014,Tone("sunken"));
+        Block(phoneX+.061,.437,.048,.009,.004,ink);
+        Block(pcX,.209,.235,.183,.023,Tone("raised"),ink);
+        Block(pcX+.023,.232,.189,.131,.010,Tone("sunken"));
+        Line(pcX+.1175,.393,pcX+.1175,.431,ink,.8);
+        Line(pcX+.053,.433,pcX+.182,.433,ink,.8);
+        double left=incoming?.25:.29,right=incoming?.70:.75;
+        int lanes=shape=="Tunnel"?3:shape=="Handshake"?2:1;
+        int count=shape=="Minimal"?1:shape=="Tunnel"?6:shape=="Stack"?3:shape=="Handshake"?2:4;
+        double Y(double u,int lane)=>shape switch{
+            "Bridge"=>.32-.115*Math.Sin(Math.PI*u),
+            "Stack"=>.32+.065*Math.Sin(2*Math.PI*u),
+            "Tunnel"=>.32+(lane-1)*.072,
+            "Handshake"=>.32+(lane==0?-1:1)*.066*Math.Sin(Math.PI*u),
+            _=>.32
+        };
+        for(int lane=0;lane<lanes;lane++){
+            var path=new Microsoft.UI.Xaml.Shapes.Polyline{Stroke=accent,Opacity=shape=="Minimal"?.25:.33,StrokeThickness=Math.Max(1,U(.007)),StrokeLineJoin=PenLineJoin.Round,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round};
+            for(int i=0;i<=48;i++){double t=i/48d;path.Points.Add(new Windows.Foundation.Point(U(left+(right-left)*t),U(Y(t,lane))));}stage.Children.Add(path);
         }
-        for(int i=0;i<6;i++){
-            int sign=i<3?1:-1,slot=i%3;double offset=slot*.13+(sign<0?.42:0),radius=size*(slot==0?.024:.012);
-            double Phase(double t)=>(t+offset)%1;
-            double X(double t){double phase=Phase(t);return w*(sign>0?phase:1-phase);}
-            double Y(double t){double phase=Phase(t),u=sign>0?phase:1-phase;return sign*h*Curve(u)+(style=="Glitch"?size*.008*Math.Sin(phase*Math.PI*8):0);}
-            double Alpha(double t){double envelope=Math.Sin(Math.PI*Phase(t));return Math.Min(1,envelope*5)*(style=="Minimal"?.75:style=="Flicker"?.68+.3*envelope:.18+.82*envelope);}
-            var transform=new CompositeTransform{TranslateX=X(.24),TranslateY=Y(.24)};
-            var dot=new Microsoft.UI.Xaml.Shapes.Ellipse{Width=radius*2,Height=radius*2,Fill=AccentFill(),Opacity=Alpha(.24),RenderTransformOrigin=new Windows.Foundation.Point(.5,.5),RenderTransform=transform};
-            Canvas.SetLeft(dot,left-radius);Canvas.SetTop(dot,y-radius);stage.Children.Add(dot);
-            Track(transform,"TranslateX",X,96);Track(transform,"TranslateY",Y,96);Track(dot,"Opacity",Alpha,96);
-            if(style=="Pulse"){Track(transform,"ScaleX",t=>.75+.4*Math.Sin(Math.PI*Phase(t)),48);Track(transform,"ScaleY",t=>.75+.4*Math.Sin(Math.PI*Phase(t)),48);}
+        if(shape=="Stack"){
+            // Discrete file outlines communicate a sequence of files, not a network intermediary.
+            for(int i=0;i<3;i++)Block(.445+i*.027,.19+i*.024,.09,.12,.014,Tone("surface"),ink,.28+i*.15);
+        }else if(shape=="Bridge"){
+            Line(.37,.25,.37,.385,ink,.28);Line(.61,.25,.61,.385,ink,.28);
+        }else if(shape=="Tunnel"){
+            for(int i=0;i<3;i++)Line(.35+i*.14,.215,.35+i*.14,.425,ink,.18);
+        }else if(shape=="Handshake"){
+            Block(.47,.29,.06,.06,.018,Tone("raised"),accent,.75);
         }
-        BindSignalMotion(stage,animate,style,period,tracks);
+        var packets=new List<(Border Item,CompositeTransform Transform,int Lane,int Index)>();
+        for(int i=0;i<count;i++){
+            double w=shape=="Tunnel"?.049:shape=="Minimal"?.05:.065,h=shape=="Tunnel"?.021:.046;
+            var transform=new CompositeTransform();
+            var packet=Block(0,0,w,h,.009,fill);packet.RenderTransform=transform;
+            packets.Add((packet,transform,i%lanes,i));
+        }
+        void Draw(double progress,bool measured){
+            bool active=progress>=0;
+            foreach(var item in packets){
+                double offset=item.Index/(double)count;
+                double u=measured?Math.Clamp(progress-offset*.33,0,1):((Math.Max(0,progress)+offset)%1);
+                if(!active)u=.2+offset*.62;
+                // Preserve the visible left-to-right source/destination mapping for both directions.
+                double x=left+(right-left)*u,y=Y(u,item.Lane);
+                item.Transform.TranslateX=U(x)-item.Item.Width/2;
+                item.Transform.TranslateY=U(y)-item.Item.Height/2;
+                item.Item.Opacity=!active?.36:measured?(.55+.45*Math.Sin(Math.PI*u)):Math.Min(1,.22+4*Math.Sin(Math.PI*u))*(ready?.68:1);
+            }
+        }
+        Draw(-1,false);
+        if(bindProgress!=null)bindProgress(value=>Draw(Motion?value:-1,true));
+        else if(animate){
+            string style=AnimationStyle;double period=style=="Minimal"?4000:style=="Settle"?2600:style=="Snap"?1650:2200;
+            var tracks=new List<Action<double>>{t=>Draw(t,false)};
+            BindSignalMotion(stage,true,style,ready?period*1.35:period,tracks,condition:condition);
+        }
         return stage;
     }
     private FrameworkElement CreateDiscoveryEmpty(){
         var panel=new StackPanel{Spacing=7,Padding=new Thickness(12,12,12,10)};
-        panel.Children.Add(CreateOrbit(64));
-var heading=Text("Looking for devices",14,true);heading.TextAlignment=TextAlignment.Center;panel.Children.Add(heading);
+        panel.Children.Add(CreateOrbit(64,condition:()=>scanning&&!busy));
+        discoveryHeading=Text(scanning?"Searching nearby":"No devices nearby",14,true);discoveryHeading.TextAlignment=TextAlignment.Center;panel.Children.Add(discoveryHeading);
         var hint=Text("Open SendNear on another device on the same Wi-Fi.",12);hint.TextAlignment=TextAlignment.Center;panel.Children.Add(hint);return panel;
     }
     // Brand-derived mark, with a single breathing ring. No fake transfer percentage.
@@ -573,7 +672,7 @@ var heading=Text("Looking for devices",14,true);heading.TextAlignment=TextAlignm
         var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Verify "+name,Content=Text("On the other device, open Settings and check that its identity matches exactly:\n\n"+id+"\n\nThen select this PC on that device and verify its identity too. Never trust a name alone."),PrimaryButtonText="Trust device",CloseButtonText="Cancel"};
         if(await ShowStyled(dialog)==ContentDialogResult.Primary)await Work(()=>{peer=Request(new(){["op"]="pair",["card"]=publicCard})["peer"]!.GetValue<string>();return name+" trusted. Confirm this PC on the other device too.";});
     }
-    private async Task Work(Func<string> job){if(busy)return;ResetRate();busy=true;Status.Text="Preparing…";BusyBar.IsIndeterminate=true;BusyBar.Value=0;BusyBar.Visibility=Visibility.Visible;TransferPanel.Visibility=Visibility.Visible;TransferHeading.Text=transferCancelable?(receivingTransfer?"Receiving from ":"Sending to ")+transferPeer:"Preparing";TransferPercent.Text="";Status.Visibility=receivingTransfer?Visibility.Collapsed:Visibility.Visible;Render();while(presenceUpdating)await Task.Delay(20);try{Status.Text=await Task.Run(job);}catch(Exception ex){Status.Text=ex.Message=="Transfer cancelled"?"Transfer cancelled. Your selection is preserved.":"Error: "+ex.Message;}finally{busy=false;receivingTransfer=false;transferPeer="";SetPendingApproval(false);CancelButton.Visibility=Visibility.Collapsed;BusyBar.Visibility=Visibility.Collapsed;TransferPanel.Visibility=Visibility.Collapsed;Status.Visibility=Visibility.Visible;ProgressDetail.Text="";Render();}}
+    private async Task Work(Func<string> job){if(busy)return;ResetRate();railDismissed=false;railSignalProgress=-1;busy=true;ProgressDetail.Text="";Status.Text="Preparing…";BusyBar.IsIndeterminate=true;BusyBar.Value=0;BusyBar.Visibility=Visibility.Visible;TransferPanel.Visibility=Visibility.Visible;TransferHeading.Text=transferCancelable?(receivingTransfer?"Receiving from ":"Sending to ")+transferPeer:"Preparing";TransferPercent.Text="";Status.Visibility=receivingTransfer?Visibility.Collapsed:Visibility.Visible;Render();while(presenceUpdating)await Task.Delay(20);try{Status.Text=await Task.Run(job);}catch(Exception ex){Status.Text=ex.Message=="Transfer cancelled"?"Transfer cancelled. Your selection is preserved.":"Error: "+ex.Message;}finally{busy=false;receivingTransfer=false;transferPeer="";SetPendingApproval(false);CancelButton.Visibility=Visibility.Collapsed;BusyBar.Visibility=Visibility.Collapsed;TransferPanel.Visibility=Visibility.Collapsed;Status.Visibility=Visibility.Visible;ProgressDetail.Text="";Render();}}
     private void SaveForm(){if(address!=null){endpoint=address.Text.Trim();listener=listen?.IsOn??false;}address=null;listen=null;}
     private bool Dark=>Shell.ActualTheme==ElementTheme.Dark;
     private bool GradientAccent=>Pref("gradient-accent","true")=="true";
@@ -624,24 +723,25 @@ var heading=Text("Looking for devices",14,true);heading.TextAlignment=TextAlignm
     private readonly Windows.UI.ViewManagement.UISettings motionSettings=new();
     private bool Motion=>animations&&AnimationStyle!="Disabled"&&motionSettings.AnimationsEnabled;
     private Microsoft.UI.Xaml.Media.Animation.Storyboard? transition;
+    private FrameworkElement? transitionView;
     private void Enter(FrameworkElement view){
-        transition?.Stop();view.Opacity=1;view.RenderTransform=null;if(!Motion)return;
-        string style=AnimationStyle;int ms=style switch{"Minimal"=>90,"Glitch"=>180,"Flicker"=>210,"Pulse"=>260,_=>220};
-        var a=new Microsoft.UI.Xaml.Media.Animation.Storyboard();transition=a;
+        transition?.Stop();if(transitionView!=null){transitionView.Opacity=1;transitionView.RenderTransform=null;}transition=null;transitionView=null;view.Opacity=1;view.RenderTransform=null;if(!Motion)return;
+        string style=AnimationStyle;int ms=style switch{"Minimal"=>110,"Snap"=>180,"Fade"=>220,"Settle"=>280,_=>240};
+        var a=new Microsoft.UI.Xaml.Media.Animation.Storyboard();transition=a;transitionView=view;
         var t=new CompositeTransform();view.RenderTransform=t;view.RenderTransformOrigin=new Windows.Foundation.Point(.5,.5);
         void Track(DependencyObject target,string prop,params (double At,double Value)[] points){
             var anim=new Microsoft.UI.Xaml.Media.Animation.DoubleAnimationUsingKeyFrames{Duration=new Duration(TimeSpan.FromMilliseconds(ms)),EnableDependentAnimation=true};
-            foreach(var point in points)anim.KeyFrames.Add(new Microsoft.UI.Xaml.Media.Animation.LinearDoubleKeyFrame{KeyTime=Microsoft.UI.Xaml.Media.Animation.KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms*point.At)),Value=point.Value});
+            foreach(var point in points)anim.KeyFrames.Add(new Microsoft.UI.Xaml.Media.Animation.EasingDoubleKeyFrame{KeyTime=Microsoft.UI.Xaml.Media.Animation.KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms*point.At)),Value=point.Value,EasingFunction=new Microsoft.UI.Xaml.Media.Animation.CubicEase{EasingMode=Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut}});
             Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(anim,target);Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(anim,prop);a.Children.Add(anim);
         }
         switch(style){
-            case "Glitch":Track(t,"TranslateX",(0,2),(.3,-1),(.65,.6),(1,0));Track(view,"Opacity",(0,.94),(1,1));break;
-            case "Flicker":Track(view,"Opacity",(0,.86),(.55,.96),(1,1));break; // one gentle recovery, never repeated flashing
-            case "Pulse":Track(t,"ScaleX",(0,.985),(.55,1.002),(1,1));Track(t,"ScaleY",(0,.985),(.55,1.002),(1,1));Track(view,"Opacity",(0,.96),(1,1));break;
-            case "Minimal":Track(view,"Opacity",(0,.985),(1,1));break;
-            default:Track(t,"TranslateY",(0,5),(.6,.8),(1,0));Track(view,"Opacity",(0,.94),(.6,.99),(1,1));break;
+            case "Snap":Track(t,"TranslateX",(0,8),(1,0));Track(view,"Opacity",(0,.84),(1,1));break;
+            case "Fade":Track(view,"Opacity",(0,.68),(1,1));break;
+            case "Settle":Track(t,"ScaleX",(0,.98),(1,1));Track(t,"ScaleY",(0,.98),(1,1));Track(view,"Opacity",(0,.86),(1,1));break;
+            case "Minimal":Track(view,"Opacity",(0,.90),(1,1));break;
+            default:Track(t,"TranslateY",(0,12),(.65,2),(1,0));Track(view,"Opacity",(0,.74),(.65,.97),(1,1));break;
         }
-        a.Completed+=(s,e)=>{if(transition==a){view.Opacity=1;view.RenderTransform=null;transition=null;}};a.Begin();
+        a.Completed+=(s,e)=>{if(transition==a){view.Opacity=1;view.RenderTransform=null;transition=null;transitionView=null;}};a.Begin();
     }
 
     private string selectedDeviceId="";
@@ -649,10 +749,34 @@ var heading=Text("Looking for devices",14,true);heading.TextAlignment=TextAlignm
     private readonly Dictionary<string,JsonObject> observedDevices=new();
     private readonly Dictionary<string,JsonObject> favorites=new();
     private bool favoritesOnly, animations=true;
-    private string AnimationStyle=>Pref("animation-style","Smooth");
-    private static readonly string[] SignalShapes={"WaveLink","Halo","Prism","Bloom","Flux","Constellation"};
-    private static readonly string[] SignalDescriptions={"Interwoven signals and a breathing relay","Two tilted orbital paths with counterflow","Layered triangular paths and moving light","Three unfolding petals around a luminous core","Rounded rectangular circuits with flowing packets","A five-point constellation traced by moving stars"};
-    private string SignalShape=>SignalShapes.Contains(Pref("signal-shape","Constellation"))?Pref("signal-shape","Constellation"):"Constellation";
+    private static readonly string[] MotionStyles={"Fluid","Snap","Fade","Settle","Minimal","Disabled"};
+    private string AnimationStyle=>Pref("animation-style","Fluid") switch{
+        "Fluid" or "Snap" or "Fade" or "Settle" or "Minimal" or "Disabled"=>Pref("animation-style","Fluid"),
+        "Glitch"=>"Snap","Flicker"=>"Fade","Pulse"=>"Settle",_=>"Fluid"
+    };
+    private string MotionDescription=>!animations?"Interface animations are off.":!motionSettings.AnimationsEnabled?"Windows reduced motion is enabled.":AnimationStyle switch{
+        "Snap"=>"A quick horizontal transition.",
+        "Fade"=>"A quiet opacity transition.",
+        "Settle"=>"A gentle scale transition.",
+        "Minimal"=>"A brief fade with less signal movement.",
+        "Disabled"=>"No interface or signal animation.",
+        _=>"A soft upward transition and fade."
+    };
+    private void AddMotionPreview(){
+        var example=new StackPanel{Spacing=6,HorizontalAlignment=HorizontalAlignment.Center};
+        example.Children.Add(CreateOrbit(108));
+        var title=Text("Motion preview",14,true);title.TextAlignment=TextAlignment.Center;example.Children.Add(title);
+        var frame=new Border{Background=Tone("surface"),BorderBrush=Tone("line"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(10),Padding=new Thickness(14),Child=example};
+        Add(frame);Add(Text(MotionDescription,12));
+        var replay=Button("Replay animation",(sender,args)=>Enter(example));replay.IsEnabled=!busy&&Motion;Add(replay);
+        example.Loaded+=(sender,args)=>{if(Motion)Enter(example);};
+    }
+    private static readonly string[] SignalShapes={"Flow","Bridge","Stack","Tunnel","Handshake","Minimal"};
+    private static readonly string[] SignalDescriptions={"File packets travel directly between devices.","A curved path links the source and destination.","A sequence of files moves between devices.","Parallel lanes illustrate a stream of file data.","Two paths illustrate a device connection.","A single packet on a quiet, direct path."};
+    private string SignalShape=>Pref("signal-shape","Flow") switch {
+        "Flow" or "Bridge" or "Stack" or "Tunnel" or "Handshake" or "Minimal"=>Pref("signal-shape","Flow"),
+        "Halo"=>"Bridge","Prism"=>"Stack","Bloom"=>"Handshake","Flux"=>"Tunnel",_=>"Flow"
+    };
     private async Task ChooseSignalShape(){
         if(busy||offerDialog||pickerOpen)return;offerDialog=true;
         try{
@@ -660,52 +784,10 @@ var heading=Text("Looking for devices",14,true);heading.TextAlignment=TextAlignm
             var caption=Text("",13);caption.TextAlignment=TextAlignment.Center;
             var picker=new ComboBox{Header="Signal shape",ItemsSource=SignalShapes,HorizontalAlignment=HorizontalAlignment.Stretch,SelectedIndex=Array.IndexOf(SignalShapes,SignalShape)};
             void Refresh(){int index=Math.Max(0,picker.SelectedIndex);preview.Children.Clear();preview.Children.Add(CreateOrbit(242,true,SignalShapes[index]));caption.Text=SignalDescriptions[index];}
-            picker.SelectionChanged+=(s,e)=>Refresh();box.Children.Add(preview);box.Children.Add(caption);box.Children.Add(picker);box.Children.Add(Text("Your shape follows the accent color and motion settings. Changes are applied when you save.",12));Refresh();
+            picker.SelectionChanged+=(s,e)=>Refresh();box.Children.Add(preview);box.Children.Add(caption);box.Children.Add(picker);box.Children.Add(Text("Preview only. Your selected style follows the accent and motion settings. Save to apply.",12));Refresh();
             var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Signal animation",Content=box,PrimaryButtonText="Save",CloseButtonText="Cancel"};
             if(await ShowStyled(dialog)==ContentDialogResult.Primary){SetPref("signal-shape",SignalShapes[Math.Max(0,picker.SelectedIndex)]);Render();}
         }catch(Exception ex){Status.Text=ex.Message;}finally{offerDialog=false;}
-    }
-    private static (double X,double Y) SignalPoint(string shape,int lane,double t){
-        t-=Math.Floor(t);double a=t*2*Math.PI;double angle,r,x,y;
-        switch(shape){
-            case "Halo":x=.36*Math.Cos(a);y=.105*Math.Sin(a);angle=lane==0?.43:-.43;return(x*Math.Cos(angle)-y*Math.Sin(angle),x*Math.Sin(angle)+y*Math.Cos(angle));
-            case "Prism":
-                double f=t*3;int k=(int)f;double u=f-k;angle=-Math.PI/2+lane*Math.PI/3;
-                double a0=angle+k*2*Math.PI/3,a1=a0+2*Math.PI/3;
-                return (.32*((1-u)*Math.Cos(a0)+u*Math.Cos(a1)),.25*((1-u)*Math.Sin(a0)+u*Math.Sin(a1)));
-            case "Bloom":angle=lane*2*Math.PI/3-Math.PI/2;r=.18*(1-Math.Cos(a));return (r*Math.Cos(a*.5+angle-Math.PI/2)*.92,r*Math.Sin(a*.5+angle-Math.PI/2)*.72);
-            case "Flux":double scale=lane==0?1:.68;return(.36*scale*Math.Sign(Math.Cos(a))*Math.Pow(Math.Abs(Math.Cos(a)),.48),.22*scale*Math.Sign(Math.Sin(a))*Math.Pow(Math.Abs(Math.Sin(a)),.48));
-            default:double q=t*5;int z=(int)q;double v=q-z;angle=-Math.PI/2+z*4*Math.PI/5;double next=angle+4*Math.PI/5;return (.35*((1-v)*Math.Cos(angle)+v*Math.Cos(next)),.25*((1-v)*Math.Sin(angle)+v*Math.Sin(next)));
-        }
-    }
-    private FrameworkElement CreateSignalVariant(double size,bool animate,string shape){
-        var stage=new Canvas{Width=size,Height=size*.64,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
-        string style=AnimationStyle;double period=style=="Minimal"?4200:style=="Pulse"?3000:2600;
-        var tracks=new List<Action<double>>();
-        void Track(DependencyObject target,string property,Func<double,double> value){
-            tracks.Add(t=>{double v=value(t);if(target is CompositeTransform c){switch(property){case "TranslateX":c.TranslateX=v;break;case "TranslateY":c.TranslateY=v;break;case "ScaleX":c.ScaleX=v;break;case "ScaleY":c.ScaleY=v;break;}}else if(target is UIElement e&&property=="Opacity")e.Opacity=v;});
-        }
-        int lanes=shape=="Bloom"?3:shape=="Constellation"?1:2;
-        for(int j=0;j<lanes;j++){
-            var path=new Microsoft.UI.Xaml.Shapes.Polyline{Stroke=Tone("accent"),Opacity=j==0?.32:.21,StrokeThickness=Math.Max(1,size*.012),StrokeLineJoin=PenLineJoin.Round};
-            for(int k=0;k<=120;k++){var pt=SignalPoint(shape,j,k/120d);path.Points.Add(new Windows.Foundation.Point(size*(.5+pt.X),size*(.32+pt.Y)));}
-            stage.Children.Add(path);
-        }
-        var core=new Border{Width=size*.085,Height=size*.085,Background=AccentFill(),CornerRadius=new CornerRadius(size*.025),Opacity=.85,RenderTransformOrigin=new Windows.Foundation.Point(.5,.5)};
-        var ct=new CompositeTransform{Rotation=shape=="Prism"||shape=="Constellation"?45:0};core.RenderTransform=ct;Canvas.SetLeft(core,size*.4575);Canvas.SetTop(core,size*.2775);stage.Children.Add(core);
-        Track(ct,"ScaleX",t=>1+.12*Math.Sin(t*2*Math.PI));Track(ct,"ScaleY",t=>1+.12*Math.Sin(t*2*Math.PI));
-        for(int i=0;i<6;i++){
-            int lane=i%lanes,slot=i;double radius=size*(i<lanes?.024:.012);
-            (double X,double Y) Point(double t){var p=SignalPoint(shape,lane,(lane%2==0?t:-t)+slot*.163);return(p.X*size,p.Y*size+(style=="Glitch"?size*.006*Math.Sin(t*16*Math.PI):0));}
-            double Alpha(double t)=>style=="Minimal"?.8:style=="Flicker"?.74+.18*Math.Sin(t*2*Math.PI+slot):.68+.28*Math.Sin(t*2*Math.PI+slot);
-            var pt=Point(.24);var transform=new CompositeTransform{TranslateX=pt.X,TranslateY=pt.Y};
-            var dot=new Microsoft.UI.Xaml.Shapes.Ellipse{Width=radius*2,Height=radius*2,Fill=AccentFill(),Opacity=Alpha(.24),RenderTransform=transform,RenderTransformOrigin=new Windows.Foundation.Point(.5,.5)};
-            Canvas.SetLeft(dot,size*.5-radius);Canvas.SetTop(dot,size*.32-radius);stage.Children.Add(dot);
-            tracks.Add(t=>{var position=Point(t);transform.TranslateX=position.X;transform.TranslateY=position.Y;dot.Opacity=Alpha(t);});
-            if(style=="Pulse"){Track(transform,"ScaleX",t=>.85+.15*Math.Sin(t*2*Math.PI+slot));Track(transform,"ScaleY",t=>.85+.15*Math.Sin(t*2*Math.PI+slot));}
-        }
-        BindSignalMotion(stage,animate,style,period,tracks);
-        return stage;
     }
     private string FavoritesPath=>Path.Combine(root,"favorites.json");
     private void LoadFavorites(){
@@ -751,11 +833,12 @@ var heading=Text("Looking for devices",14,true);heading.TextAlignment=TextAlignm
         }catch(Exception ex){Status.Text="Device details: "+ex.Message;}finally{offerDialog=false;}
     }
     private JsonObject? manualDevice;
-    private TextBlock? nearbyCountText;
     private Button? scanButton;
     private FrameworkElement? discoveryEmpty;
+    private TextBlock? discoveryHeading;
+    private event Action? SignalStateChanged;
     private TextBlock? receiveState,receiveHint;
-    private void UpdateReceiveState(){if(page!="Receive"||receiveState==null||receiveHint==null)return;receiveState.Text=busy?"Operation in progress":!visible?"Hidden from nearby devices":presenceReady?"Ready to receive":"Waiting for local network";receiveState.Foreground=Tone(visible&&presenceReady&&!busy?"ink":"muted");receiveHint.Text=!visible?"Turn on visibility to receive.":presenceReady?"Keep SendNear open. Incoming files follow your approval settings.":"Check your local network or connection diagnostics.";}
+    private void UpdateReceiveState(){SignalStateChanged?.Invoke();if(page!="Receive"||receiveState==null||receiveHint==null)return;receiveState.Text=busy?"Operation in progress":!visible?"Hidden from nearby devices":presenceReady?"Ready to receive":"Waiting for local network";receiveState.Foreground=Tone(visible&&presenceReady&&!busy?"ink":"muted");receiveHint.Text=L(!visible?"Turn on visibility to receive.":busy?"See transfer status below.":presenceReady?"Keep SendNear open to receive files.":"Check your network connection.");}
     private string renderedDevices="";
     private void RememberDevices(){if(manualDevice!=null)observedDevices[manualDevice["id"]!.GetValue<string>()]=(JsonObject)manualDevice.DeepClone();foreach(var dev in nearby.OfType<JsonObject>())observedDevices[dev["id"]!.GetValue<string>()]=(JsonObject)dev.DeepClone();foreach(var entry in favorites)if(!observedDevices.ContainsKey(entry.Key))observedDevices[entry.Key]=(JsonObject)entry.Value.DeepClone();while(observedDevices.Count>favorites.Count+32){var stale=observedDevices.Keys.FirstOrDefault(k=>!favorites.ContainsKey(k));if(stale==null)break;observedDevices.Remove(stale);}}
     private async void SendSelected(object sender,RoutedEventArgs e){var dev=Destination();if(dev!=null)await ChooseDevice(dev);}
@@ -856,7 +939,7 @@ var heading=Text("Looking for devices",14,true);heading.TextAlignment=TextAlignm
             if(page!="History"||!Body.Children.Contains(host))return;
             host.Children.Clear();var actions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
             actions.Children.Add(Button("Open folder",(s,e)=>OpenReceivedFolder()));var clear=Button("Delete history",async(s,e)=>await ClearReceivedHistory());clear.IsEnabled=paths.Length>0&&!busy;actions.Children.Add(clear);host.Children.Add(actions);
-            if(paths.Length==0){host.Children.Add(Text("No received files yet.",15));return;}
+            if(paths.Length==0){host.Children.Add(Text("No received files yet",18,true));host.Children.Add(Text("Files you receive will appear here.",13));return;}
             int shown=0;Button? more=null;
             void Append(){if(more!=null)host.Children.Remove(more);int end=Math.Min(paths.Length,shown+20);for(;shown<end;shown++)host.Children.Add(HistoryRow(paths[shown]));if(shown<paths.Length){more=Button("Show more received files",(s,e)=>Append());host.Children.Add(more);}}
             Append();
@@ -922,7 +1005,7 @@ var heading=Text("Looking for devices",14,true);heading.TextAlignment=TextAlignm
             var title=Text(alias,20,true);title.TextAlignment=TextAlignment.Center;content.Children.Add(title);
             var instruction=Text(receiveNext?"Let the sender scan. One incoming batch up to 1 GiB will be accepted for 2 minutes.":"Open SendNear on your phone and scan this code.",13);instruction.TextAlignment=TextAlignment.Center;content.Children.Add(instruction);
             var tile=new Border{Background=new SolidColorBrush(Microsoft.UI.Colors.White),CornerRadius=new CornerRadius(12),Padding=new Thickness(8),HorizontalAlignment=HorizontalAlignment.Center,Child=canvas};content.Children.Add(tile);
-            var row=new StackPanel{Orientation=Orientation.Horizontal,Spacing=9,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};var spin=CreateOrbit(42);row.Children.Add(spin);var state=Text("Waiting for scan",14,true);row.Children.Add(state);content.Children.Add(row);
+            var row=new StackPanel{Orientation=Orientation.Horizontal,Spacing=9,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};var spin=CreateOrbit(64,true,"Handshake");row.Children.Add(spin);var state=Text("Waiting for scan",14,true);row.Children.Add(state);content.Children.Add(row);
             var hint=Text("Code expires in 2:00. Transfers require approval.",12);hint.TextAlignment=TextAlignment.Center;content.Children.Add(hint);
             var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Connect with QR",Content=new ScrollViewer{Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,MaxHeight=520},CloseButtonText="Done"};
             var start=DateTimeOffset.UtcNow;
@@ -951,21 +1034,78 @@ var heading=Text("Looking for devices",14,true);heading.TextAlignment=TextAlignm
     }
     private JsonObject? Destination()=>nearby.OfType<JsonObject>().FirstOrDefault(d=>d["id"]?.GetValue<string>()==selectedDeviceId)??(manualDevice?["id"]?.GetValue<string>()==selectedDeviceId?manualDevice:null);
     private void UpdateDestination(){
-        var dev=Destination();DestinationName.Text=dev==null?"Choose a device on the left":dev["name"]!.GetValue<string>();
-        SendButton.IsEnabled=!busy&&files.Count>0&&dev!=null;SendButton.Visibility=files.Count>0&&dev!=null?Visibility.Visible:Visibility.Collapsed;SendButton.Content=L("Send");
+        var dev=Destination();DestinationName.Text=dev==null?"Select a nearby device":dev["name"]!.GetValue<string>();
+        SendButton.IsEnabled=!busy&&files.Count>0&&dev!=null;SendButton.Visibility=Visibility.Visible;SendButton.Content=L("Send");
     }
-    private async void SelectDestination(JsonObject dev){if(busy||offerDialog||pickerOpen)return;selectedDeviceId=dev["id"]!.GetValue<string>();if(page!="Send"){SaveForm();page="Send";Render();return;}if(files.Count>0&&AutoSend&&peer!=""&&peer==selectedDeviceId){await ChooseDevice(dev);return;}PopulateDevices();UpdateDestination();Status.Text="Choose files, then tap Send."; }
+    private async void SelectDestination(JsonObject dev){if(busy||offerDialog||pickerOpen)return;selectedDeviceId=dev["id"]!.GetValue<string>();if(page!="Send"){SaveForm();page="Send";Render();return;}if(files.Count>0&&AutoSend&&peer!=""&&peer==selectedDeviceId){await ChooseDevice(dev);return;}PopulateDevices();UpdateDestination();Status.Text=L(files.Count==0?"Choose files, then select Send.":"Recipient selected."); }
+    private string settingsPage="Appearance";
+    private static readonly (string Name,string Icon,string Hint)[] SettingsPages={
+        ("Appearance","\uE790","Theme, accent and motion"),
+        ("Receiving","\uE896","Save location and approval"),
+        ("Device & trust","\uE7F4","Name, visibility and trusted devices"),
+        ("Notifications & sound","\uE7ED","Alerts, sounds and volume"),
+        ("Desktop integration","\uE8A7","Tray, startup and Explorer"),
+        ("Privacy","\uE72E","How your data is handled"),
+        ("Connection","\uE968","Network and diagnostics")
+    };
+    private void UpdateBodyWidth(){
+        Body.HorizontalAlignment=page=="Settings"?HorizontalAlignment.Left:HorizontalAlignment.Stretch;
+        Body.MaxWidth=double.PositiveInfinity;
+        Body.Width=page=="Settings"&&StageScroll.ActualWidth>32?Math.Min(760,StageScroll.ActualWidth-16):double.NaN;
+    }
+    private void BuildSettingsDock(){
+        Dock.Children.Clear();deviceRows=null;discoveryEmpty=null;scanButton=null;
+        DockConnections.Visibility=Visibility.Collapsed;
+        var title=Micro("Settings");title.Margin=new Thickness(16,18,16,12);Dock.Children.Add(title);
+        foreach(var item in SettingsPages){
+            var entry=item;
+            var button=Button(entry.Name,(sender,args)=>{
+                if(busy||offerDialog||pickerOpen||settingsPage==entry.Name)return;
+                settingsPage=entry.Name;Render();StageScroll.ChangeView(null,0,null,true);Enter(Body);
+            });
+            var row=new Grid{ColumnSpacing=10};row.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+            var icon=new FontIcon{Glyph=entry.Icon,FontSize=16,Foreground=Tone(settingsPage==entry.Name?"accent":"secondary"),VerticalAlignment=VerticalAlignment.Center};
+            row.Children.Add(icon);var label=Text(entry.Name,13,true);label.VerticalAlignment=VerticalAlignment.Center;Grid.SetColumn(label,1);row.Children.Add(label);
+            button.Content=row;button.HorizontalContentAlignment=HorizontalAlignment.Stretch;button.Margin=new Thickness(10,2,10,2);
+            button.Background=Tone(settingsPage==entry.Name?"accentSoft":"raised");button.BorderThickness=new Thickness(0);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button,L(entry.Name));
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(button,L(entry.Hint));Dock.Children.Add(button);
+        }
+    }
     private void BuildDock(){
-        Dock.Children.Clear();var self=new Border{Padding=new Thickness(16,12,16,12),Child=DeviceCard(alias,"Windows · "+(visible?"Visible":"Hidden"),false,null)};Dock.Children.Add(self);
-        var v=new ToggleSwitch{Header=L("Visible nearby"),IsOn=visible,IsEnabled=!busy,OnContent="Everyone on this network",OffContent="Hidden from everyone",FontSize=12};foreach(string k in new[]{"ToggleSwitchFillOn","ToggleSwitchFillOnPointerOver","ToggleSwitchFillOnPressed","ToggleSwitchStrokeOn","ToggleSwitchStrokeOnPointerOver","ToggleSwitchStrokeOnPressed"})v.Resources[k]=Tone("accent");
+        if(page=="Settings"){BuildSettingsDock();return;}
+        DockConnections.Visibility=Visibility.Visible;
+        DockAddress.IsEnabled=DockPair.IsEnabled=!busy;
+        DockAddressLabel.Text=L("Connect by address");DockPairLabel.Text=L("Pair with a QR code");
+        AutomationProperties.SetName(DockAddress,DockAddressLabel.Text);AutomationProperties.SetName(DockPair,DockPairLabel.Text);
+        Dock.Children.Clear();var self=new Border{Padding=new Thickness(16,12,16,12),Child=DeviceCard(alias,"Windows",false,null)};Dock.Children.Add(self);
+        var v=new ToggleSwitch{Header=L("Visible nearby"),IsOn=visible,IsEnabled=!busy,OnContent=Text("Everyone on this network",12),OffContent=Text("Hidden from everyone",12),FontSize=12};foreach(string k in new[]{"ToggleSwitchFillOn","ToggleSwitchFillOnPointerOver","ToggleSwitchFillOnPressed","ToggleSwitchStrokeOn","ToggleSwitchStrokeOnPointerOver","ToggleSwitchStrokeOnPressed"})v.Resources[k]=Tone("accent");
         v.Toggled+=async(s,e)=>{if(busy||v.IsOn==visible)return;try{AtomicPreferences.Write(Path.Combine(root,"visibility.txt"),v.IsOn.ToString());}catch(Exception ex){Status.Text="Could not save visibility: "+ex.Message;v.IsOn=visible;return;}visible=v.IsOn;if(visible)await Refresh();else await Work(()=>{if(StopPresence()!=0)throw new IOException("Could not hide device");return "Hidden from nearby devices";});};
-        Dock.Children.Add(new Border{Height=1,Background=Tone("line")});Dock.Children.Add(new Border{Padding=new Thickness(16,8,16,8),Child=v});Dock.Children.Add(new Border{Height=1,Background=Tone("line")});var label=Micro("Nearby devices");label.Margin=new Thickness(16,12,16,8);Dock.Children.Add(label);
-        var filter=Button(favoritesOnly?"Show all devices":"Show favorites",(s,e)=>{favoritesOnly=!favoritesOnly;BuildDock();});filter.Margin=new Thickness(12,0,12,8);Dock.Children.Add(filter);
-        renderedDevices="";deviceRows=new StackPanel{Spacing=5};Dock.Children.Add(deviceRows);
+        AutomationProperties.SetName(v,L("Visible nearby"));
+        Dock.Children.Add(new Border{Padding=new Thickness(16,0,12,10),Child=v});
+        Dock.Children.Add(new Border{Height=1,Background=Tone("line")});
+        var tools=new Grid{Margin=new Thickness(12,8,12,0),ColumnSpacing=2};
+        tools.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        tools.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+        tools.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+        var heading=Text(favoritesOnly?"Favorites":"Devices",15,true);heading.VerticalAlignment=VerticalAlignment.Center;
+        tools.Children.Add(heading);
+        var filter=new ToggleButton{Content=new FontIcon{Glyph="\uE734",FontSize=16},IsChecked=favoritesOnly,
+            Width=34,Height=34,Padding=new Thickness(0),BorderThickness=new Thickness(0),IsEnabled=!busy};
+        AutomationProperties.SetName(filter,L("Show favorites"));
+        ToolTipService.SetToolTip(filter,L("Show favorites"));
+        void StyleFilter(){filter.Background=Tone(favoritesOnly?"accentSoft":"raised");filter.Foreground=Tone(favoritesOnly?"accent":"secondary");}
+        StyleFilter();filter.Click+=(s,e)=>{favoritesOnly=filter.IsChecked==true;StyleFilter();heading.Text=L(favoritesOnly?"Favorites":"Devices");PopulateDevices();};
+        Grid.SetColumn(filter,1);tools.Children.Add(filter);
+        scanButton=Button("Scan again",async(s,e)=>{Status.Text="Scanning nearby devices…";await RefreshNearby();});
+        scanButton.Content=new FontIcon{Glyph="\uE72C",FontSize=16};scanButton.Width=34;scanButton.MinHeight=34;scanButton.Padding=new Thickness(0);scanButton.BorderThickness=new Thickness(0);
+        AutomationProperties.SetName(scanButton,L("Scan again"));ToolTipService.SetToolTip(scanButton,L("Scan again"));
+        Grid.SetColumn(scanButton,2);tools.Children.Add(scanButton);Dock.Children.Add(tools);
+        renderedDevices="";deviceRows=new StackPanel{Spacing=6,Margin=new Thickness(12,0,12,0)};Dock.Children.Add(deviceRows);
         discoveryEmpty=CreateDiscoveryEmpty();Dock.Children.Add(discoveryEmpty);
-        scanButton=Button("Scan again",async(s,e)=>{Status.Text="Scanning nearby devices\u2026";await RefreshNearby();});scanButton.Margin=new Thickness(12,8,12,4);Dock.Children.Add(scanButton);
-        var manualButton=Button("Connect by address",async(s,e)=>await ManualAddress());manualButton.IsEnabled=!busy;manualButton.Margin=new Thickness(12,0,12,8);Dock.Children.Add(manualButton);PopulateDevices();
+        PopulateDevices();
     }
+    private async void OpenDockAddress(object sender,RoutedEventArgs e)=>await ManualAddress();
     private void ReleaseText(string path){
         if(!ownedTextFiles.Contains(path))return;
         try{File.Delete(path);ownedTextFiles.Remove(path);}catch(IOException){}catch(UnauthorizedAccessException){}
@@ -983,15 +1123,47 @@ var heading=Text("Looking for devices",14,true);heading.TextAlignment=TextAlignm
         var remove=Button("Remove",(s,e)=>{SaveForm();files.Remove(f);ReleaseText(f.Path);Render();});Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove,"Remove "+f.Name);Grid.SetColumn(remove,2);grid.Children.Add(remove);return grid;
     }
     private StackPanel? group;
-    private void Add(UIElement e)=>(group??Body).Children.Add(e);
+    private void Add(UIElement e){
+        if(page=="Settings"&&group!=null){
+            // Native controls retain the existing handlers and preference state.
+            // Use a single row layout for labels and compact inputs.
+            if(e is ComboBox combo && combo.Header is string label){
+                combo.Header=null;combo.MinWidth=140;combo.MaxWidth=220;combo.HorizontalAlignment=HorizontalAlignment.Right;
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(combo,label);
+                e=SettingRow(label,combo);
+            }else if(e is ToggleSwitch toggle && toggle.Header is string caption){
+                toggle.Header=null;toggle.HorizontalAlignment=HorizontalAlignment.Right;
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle,caption);
+                e=SettingRow(caption,toggle);
+            }else if(e is Button button){
+                button.HorizontalAlignment=HorizontalAlignment.Left;button.HorizontalContentAlignment=HorizontalAlignment.Center;
+            }
+        }
+        (group??Body).Children.Add(e);
+    }
+    private FrameworkElement SettingRow(string label,FrameworkElement control){
+        var row=new Grid{ColumnSpacing=16,MinHeight=46,VerticalAlignment=VerticalAlignment.Center};
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+        var text=Text(label,14);text.VerticalAlignment=VerticalAlignment.Center;
+        if(control is Control c && !c.IsEnabled)text.Foreground=Tone("muted");
+        row.Children.Add(text);control.VerticalAlignment=VerticalAlignment.Center;Grid.SetColumn(control,1);row.Children.Add(control);
+        return row;
+    }
+    private void SettingsSection(string title){
+        EndCard();var label=Text(title,24,true);label.FontFamily=new FontFamily("ms-appx:///Assets/Fonts/SpaceGrotesk.ttf#Space Grotesk");label.Margin=new Thickness(0,4,0,0);Add(label);
+        var hint=SettingsPages.FirstOrDefault(x=>x.Name==title).Hint;
+        if(!string.IsNullOrEmpty(hint))Add(Text(hint,13));
+        BeginCard();
+    }
     private SolidColorBrush Brush(byte v)=>new(Windows.UI.Color.FromArgb(255,v,v,v));
-    private void BeginCard(){var dark=Shell.ActualTheme==ElementTheme.Dark;var stack=new StackPanel{Spacing=10};var border=new Border{Background=Tone("raised"),BorderBrush=Tone("line"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(8),Padding=new Thickness(16),Child=stack};Body.Children.Add(border);group=stack;}
+    private void BeginCard(){var dark=Shell.ActualTheme==ElementTheme.Dark;var stack=new StackPanel{Spacing=12};var border=new Border{Background=Tone("raised"),BorderBrush=Tone("line"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(12),Padding=new Thickness(18),Child=stack};Body.Children.Add(border);group=stack;}
     private void EndCard()=>group=null;
-    private Button Button(string label,RoutedEventHandler handler,bool primary=false){bool dark=Shell.ActualTheme==ElementTheme.Dark;var b=new Button{Content=L(label),HorizontalAlignment=HorizontalAlignment.Stretch,Padding=new Thickness(12,9,12,9),CornerRadius=new CornerRadius(5),MinHeight=36,IsEnabled=!busy,Background=Tone("raised"),Foreground=Tone("ink"),BorderBrush=Tone("line"),BorderThickness=new Thickness(1)};if(primary){b.Background=AccentFill();b.Foreground=Tone("accentInk");b.BorderThickness=new Thickness(0);}b.Click+=handler;return b;}
+    private Button Button(string label,RoutedEventHandler handler,bool primary=false){bool dark=Shell.ActualTheme==ElementTheme.Dark;var b=new Button{Content=L(label),HorizontalAlignment=HorizontalAlignment.Stretch,Padding=new Thickness(12,9,12,9),CornerRadius=new CornerRadius(8),MinHeight=40,IsEnabled=!busy,Background=Tone("raised"),Foreground=Tone("ink"),BorderBrush=Tone("line"),BorderThickness=new Thickness(1)};if(primary){b.Background=AccentFill();b.Foreground=Tone("accentInk");b.BorderThickness=new Thickness(0);}b.Click+=handler;return b;}
     private FrameworkElement DeviceCard(string name,string detail,bool phone,RoutedEventHandler? action){
-        var grid=new Grid{ColumnSpacing=14};grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(34)});grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        var grid=new Grid{ColumnSpacing=10};grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(36)});grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
         var symbol=new FontIcon{Glyph=phone?"\uE8EA":"\uE7F4",FontSize=19,Foreground=Tone("secondary")};grid.Children.Add(new Border{Width=34,Height=34,CornerRadius=new CornerRadius(7),Background=Tone("surface"),BorderBrush=Tone("line"),BorderThickness=new Thickness(1),Child=symbol});
-        var labels=new StackPanel{Spacing=4};labels.Children.Add(Text(name,14,true));labels.Children.Add(Text(detail,11));Grid.SetColumn(labels,1);grid.Children.Add(labels);
+        var labels=new StackPanel{Spacing=3,VerticalAlignment=VerticalAlignment.Center};labels.Children.Add(Text(name,14,true));labels.Children.Add(Text(detail,12));Grid.SetColumn(labels,1);grid.Children.Add(labels);
         if(action==null)return grid;var button=new Button{Content=grid,HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch,Padding=new Thickness(8),CornerRadius=new CornerRadius(5),Background=Tone(detail.StartsWith("Selected")?"accentSoft":"raised"),Foreground=Tone("ink"),BorderBrush=Tone(detail.StartsWith("Selected")?"accent":"line"),BorderThickness=new Thickness(1),IsEnabled=!busy};Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button,name+", "+detail);button.Click+=action;return button;
     }
     private async Task RenameDevice(){
@@ -1027,7 +1199,9 @@ var heading=Text("Looking for devices",14,true);heading.TextAlignment=TextAlignm
                 }
                 AddMotion("ScaleX",scale);AddMotion("ScaleY",scale);AddMotion("TranslateY",offset);running=story;story.Begin();
             }
-            button.PointerEntered+=(s,e)=>Animate(1.045,-.75);
+            button.PointerEntered+=(s,e)=>Animate(1.012,0);
+            button.PointerPressed+=(s,e)=>Animate(.98,0);
+            button.PointerReleased+=(s,e)=>Animate(1.012,0);
             button.PointerExited+=(s,e)=>Animate(1,0);
             button.PointerCanceled+=(s,e)=>Animate(1,0);
             button.IsEnabledChanged+=(s,e)=>{if(!button.IsEnabled)Animate(1,0);};
@@ -1050,68 +1224,91 @@ var heading=Text("Looking for devices",14,true);heading.TextAlignment=TextAlignm
         listen=new ToggleSwitch{Header="Connection role",OnContent="Listen on this device",OffContent="Connect to other device",IsOn=listener,IsEnabled=!busy};Add(listen);
         Add(Text("One device listens on its own IP; the other connects to that address.",12));
     }
-    private void Render(){receiveState=null;receiveHint=null;nearbyCountText=null;Body.Children.Clear();group=null;deviceRows=null;address=null;listen=null;PageTitle.Text=L(page=="History"?"Activity":page);SelectionSummary.Text=page=="Send"&&files.Count>0?files.Count+" selected":page=="Receive"?"Approval required":"";DestinationSurface.Visibility=page=="Send"?Visibility.Visible:Visibility.Collapsed;RailState.Text=busy?"Preparing…":"No active transfers";RailProgress.Visibility=Visibility.Collapsed;foreach(Button b in Nav.Children){string tag=b.Tag as string??(string)b.Content;b.Tag=tag;b.Content=L(tag);bool active=tag==(page=="History"?"Activity":page);b.Background=Tone(active?"accentSoft":"raised");b.Foreground=Tone(active?"accent":"ink");b.BorderBrush=Tone("line");b.IsEnabled=!busy||receivingTransfer;}ReceiveActions.Visibility=page=="Receive"?Visibility.Visible:Visibility.Collapsed;ReceivedHistoryButton.IsEnabled=DeviceInfoButton.IsEnabled=!busy;BuildDock();
+    private void Render(){transition?.Stop();if(transitionView!=null){transitionView.Opacity=1;transitionView.RenderTransform=null;}transition=null;transitionView=null;homeSignalUpdate=null;receiveState=null;receiveHint=null;discoveryHeading=null;Body.Children.Clear();group=null;deviceRows=null;address=null;listen=null;PageTitle.Text=L(page=="History"?"Activity":page);SelectionSummary.Text=page=="Send"&&files.Count>0?files.Count+" selected":page=="Receive"?L(quickPeer!=""&&quickPeer==peer?"Trusted quick receive":"Approval required"):"";DestinationSurface.Visibility=page=="Send"?Visibility.Visible:Visibility.Collapsed;RailState.Text=busy?"Preparing…":"";RailPercent.Text="";RailProgress.Visibility=Visibility.Collapsed;UpdateTransferRail();foreach(Button b in Nav.Children){string tag=b.Tag as string??(string)b.Content;b.Tag=tag;b.Content=L(tag);bool active=tag==(page=="History"?"Activity":page);b.Background=Tone(active?"accentSoft":"raised");b.Foreground=Tone(active?"accent":"ink");b.BorderBrush=Tone("line");b.IsEnabled=!busy||receivingTransfer;AutomationProperties.SetItemStatus(b,active?L("Selected"):"");}AutomationProperties.SetItemStatus(SettingsButton,page=="Settings"?L("Selected"):"");SettingsButton.Background=Tone(page=="Settings"?"accentSoft":"raised");SettingsButton.Foreground=Tone(page=="Settings"?"accent":"ink");SettingsButton.IsEnabled=!busy||receivingTransfer;UpdateBodyWidth();ReceiveActions.Visibility=page=="Receive"?Visibility.Visible:Visibility.Collapsed;ReceivedHistoryButton.IsEnabled=DeviceInfoButton.IsEnabled=!busy;BuildDock();
         if(page=="Send"){
             if(files.Count==0){
-                var stage=new Grid{MinHeight=Math.Max(340,StageScroll.ActualHeight-40),AllowDrop=true};SizeChangedEventHandler resize=(sender,args)=>{if(stage.IsLoaded)stage.MinHeight=Math.Max(340,args.NewSize.Height-40);};stage.Loaded+=(sender,args)=>{stage.MinHeight=Math.Max(340,StageScroll.ActualHeight-40);StageScroll.SizeChanged+=resize;};stage.Unloaded+=(sender,args)=>StageScroll.SizeChanged-=resize;var dashed=new Microsoft.UI.Xaml.Shapes.Rectangle{Stroke=Tone("line"),StrokeThickness=1,RadiusX=12,RadiusY=12,StrokeDashArray=new DoubleCollection{5,5}};stage.Children.Add(dashed);
-                var center=new StackPanel{Spacing=12,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Padding=new Thickness(24),MaxWidth=520};
+                var stage=new Grid{MinHeight=Math.Max(340,StageScroll.ActualHeight-48),AllowDrop=true};SizeChangedEventHandler resize=(sender,args)=>{if(stage.IsLoaded)stage.MinHeight=Math.Max(340,args.NewSize.Height-48);};stage.Loaded+=(sender,args)=>{stage.MinHeight=Math.Max(340,StageScroll.ActualHeight-48);StageScroll.SizeChanged+=resize;};stage.Unloaded+=(sender,args)=>StageScroll.SizeChanged-=resize;var dashed=new Microsoft.UI.Xaml.Shapes.Rectangle{Stroke=Tone("line"),StrokeThickness=1,RadiusX=12,RadiusY=12,StrokeDashArray=new DoubleCollection{5,5}};stage.Children.Add(dashed);
+                var center=new StackPanel{Spacing=16,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Center,Padding=new Thickness(20),MaxWidth=520};
 
                 var heading=Text("Drop files here",24,true);heading.TextAlignment=TextAlignment.Center;heading.FontFamily=new FontFamily("ms-appx:///Assets/Fonts/SpaceGrotesk.ttf#Space Grotesk");center.Children.Add(heading);
-                var hint=Text("Choose files, then tap a nearby device.",12);hint.TextAlignment=TextAlignment.Center;center.Children.Add(hint);
+                var hint=Text("Add files, then select a nearby device.",13);hint.TextAlignment=TextAlignment.Center;center.Children.Add(hint);
                 center.Children.Add(SelectionActions());
 
                 stage.Children.Add(center);stage.DragOver+=(s,e)=>{if(!busy&&e.DataView.Contains(StandardDataFormats.StorageItems)){e.AcceptedOperation=DataPackageOperation.Copy;dashed.Stroke=Tone("accent");}};stage.DragLeave+=(s,e)=>dashed.Stroke=Tone("line");
                 stage.Drop+=async(s,e)=>{var def=e.GetDeferral();try{if(busy)return;var items=await e.DataView.GetStorageItemsAsync();if(items.Any(item=>item is not StorageFile)){Status.Text="Folder selection is not supported yet. Choose individual files.";return;}var added=items.OfType<StorageFile>().Where(item=>!files.Any(f=>string.Equals(f.Path,item.Path,StringComparison.OrdinalIgnoreCase))).DistinctBy(item=>item.Path,StringComparer.OrdinalIgnoreCase).ToArray();if(files.Count+added.Length>32){Status.Text="Select up to 32 files per batch. No files were added.";return;}foreach(var item in added)files.Add((item.Path,item.Name));Render();}catch(Exception ex){Status.Text=ex.Message;}finally{def.Complete();}};Add(stage);
             }else{
-                Add(SelectionActions());
-                BeginCard();Add(Micro("Selection"));Add(Text(files.Count+" file(s) selected",13,true));Add(Text("Choose a nearby device to send.",12));foreach(var f in files.ToArray()){Add(new Border{Height=1,Background=Tone("line")});Add(FileRow(f));}EndCard();
+                BeginCard();
+                Add(Text(files.Count==1?"1 file selected":files.Count+" files selected",18,true));
+                Add(SelectionActions(true));
+                foreach(var f in files.ToArray()){Add(new Border{Height=1,Background=Tone("line")});Add(FileRow(f));}
+                EndCard();
             }
             UpdateDestination();
         }else if(page=="Receive"){
-            var identity=new StackPanel{Spacing=14,HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(12,32,12,24),MaxWidth=420};
-            var hero=CreateOrbit(242,visible);identity.Children.Add(hero);
+            var identity=new StackPanel{Spacing=16,HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(12,44,12,24),MaxWidth=460};
+            // Ready-state motion is illustrative; actual transfer motion uses only measured engine bytes.
+            var hero=busy&&transferCancelable
+                ?CreateTransferSignal(242,SignalShape,false,receivingTransfer,null,update=>homeSignalUpdate=update)
+                :CreateTransferSignal(242,SignalShape,true,true,()=>page=="Receive"&&!busy&&visible&&presenceReady,ready:true);
+            homeSignalUpdate?.Invoke(railSignalProgress);
+            identity.Children.Add(hero);
             var who=Text(alias,32,true);who.TextAlignment=TextAlignment.Center;who.FontFamily=new FontFamily("ms-appx:///Assets/Fonts/SpaceGrotesk.ttf#Space Grotesk");identity.Children.Add(who);
             receiveState=Text("",14,true);receiveState.TextAlignment=TextAlignment.Center;identity.Children.Add(receiveState);
             receiveHint=Text("",13);receiveHint.TextAlignment=TextAlignment.Center;identity.Children.Add(receiveHint);UpdateReceiveState();
-            var actions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,HorizontalAlignment=HorizontalAlignment.Center};actions.Children.Add(Button("Receive via QR · one batch",ShowQr));actions.Children.Add(Button("Open folder",(s,e)=>{try{Directory.CreateDirectory(ReceiveDirectory);System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ReceiveDirectory){UseShellExecute=true});}catch(Exception ex){Status.Text=ex.Message;}}));identity.Children.Add(actions);Add(identity);
+            var actions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,HorizontalAlignment=HorizontalAlignment.Center};StageScroll.SizeChanged+=ResizeActions;
+            void ResizeActions(object sender,SizeChangedEventArgs e)=>actions.Orientation=e.NewSize.Width<392?Orientation.Vertical:Orientation.Horizontal;
+            actions.Orientation=StageScroll.ActualWidth<392?Orientation.Vertical:Orientation.Horizontal;
+            actions.Unloaded+=(s,e)=>StageScroll.SizeChanged-=ResizeActions;
+            actions.Children.Add(Button("Receive via QR · one batch",ShowQr,true));actions.Children.Add(Button("Open folder",(s,e)=>{try{Directory.CreateDirectory(ReceiveDirectory);System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ReceiveDirectory){UseShellExecute=true});}catch(Exception ex){Status.Text=ex.Message;}}));identity.Children.Add(actions);Add(identity);
         }else if(page=="History"){
             Add(Micro("Received files"));
             var host=new StackPanel{Spacing=8};Add(host);_ = LoadHistoryPage(host);
 
         }else{
-            Add(Micro("Appearance"));
+            if(settingsPage=="Appearance"){
+            SettingsSection("Appearance");
             var theme=new ComboBox{Header=L("Theme"),HorizontalAlignment=HorizontalAlignment.Stretch,ItemsSource=new[]{"System","Light","Dark"},SelectedIndex=Shell.RequestedTheme==ElementTheme.Light?1:Shell.RequestedTheme==ElementTheme.Dark?2:0,IsEnabled=!busy};
             theme.SelectionChanged+=(s,e)=>{if(busy||offerDialog||pickerOpen||theme.SelectedIndex<0)return;var mode=theme.SelectedIndex==1?ElementTheme.Light:theme.SelectedIndex==2?ElementTheme.Dark:ElementTheme.Default;try{AtomicPreferences.Write(Path.Combine(root,"appearance.txt"),mode.ToString());Shell.RequestedTheme=mode;}catch(Exception ex){Status.Text="Could not save appearance: "+ex.Message;}};Add(theme);
             var motion=new ToggleSwitch{Header=L("Interface animations"),IsOn=animations,IsEnabled=!busy};motion.Toggled+=(s,e)=>{if(busy||animations==motion.IsOn)return;try{AtomicPreferences.Write(Path.Combine(root,"animations.txt"),motion.IsOn.ToString());animations=motion.IsOn;Render();}catch(Exception ex){Status.Text="Could not save appearance: "+ex.Message;motion.IsOn=animations;}};Add(motion);
-            string[] styles={"Smooth","Glitch","Flicker","Pulse","Minimal","Disabled"};var style=new ComboBox{Header="Animation style",ItemsSource=styles,SelectedIndex=Math.Max(0,Array.IndexOf(styles,AnimationStyle)),HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!busy};style.SelectionChanged+=(s,e)=>{if(style.SelectedItem is string value&&value!=AnimationStyle){SetPref("animation-style",value);Render();}};Add(style);Add(Button("Signal shape: "+SignalShape,async(s,e)=>await ChooseSignalShape()));
+            var style=new ComboBox{Header="Animation style",ItemsSource=MotionStyles,SelectedIndex=Math.Max(0,Array.IndexOf(MotionStyles,AnimationStyle)),HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!busy};style.SelectionChanged+=(s,e)=>{if(style.SelectedItem is string value&&value!=AnimationStyle){try{SetPref("animation-style",value);Render();}catch(Exception ex){Status.Text="Could not save animation style: "+ex.Message;}}};Add(style);Add(Button("Signal shape: "+SignalShape,async(s,e)=>await ChooseSignalShape()));AddMotionPreview();
             var oledToggle=new ToggleSwitch{Header=L("Pure black in dark mode"),IsOn=oled,IsEnabled=!busy};oledToggle.Toggled+=(s,e)=>{if(oled==oledToggle.IsOn)return;SetPref("oled",oledToggle.IsOn?"true":"false");oled=oledToggle.IsOn;UpdateChrome();Render();};Add(oledToggle);
             string[] palettes={"Ember","Ocean","Forest","Slate","Custom"};var palette=new ComboBox{Header=L("Accent color"),ItemsSource=palettes,SelectedIndex=Math.Max(0,Array.IndexOf(palettes,accentChoice)),HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!busy};palette.SelectionChanged+=(s,e)=>{if(palette.SelectedItem is not string value||value==accentChoice)return;SetPref("accent",value);accentChoice=value;UpdateChrome();Render();};Add(palette);Add(Button("Custom color: #"+customAccent.ToString("X6"),async(s,e)=>await ChooseCustomAccent()));
             var gradient=new ToggleSwitch{Header="Subtle gradient accents",IsOn=GradientAccent,IsEnabled=!busy};gradient.Toggled+=(s,e)=>{if(gradient.IsOn==GradientAccent)return;SetPref("gradient-accent",gradient.IsOn?"true":"false");UpdateChrome();Render();};Add(gradient);
-            var accentPreview=Text("Accent preview",14,true);accentPreview.Foreground=Tone("accentInk");accentPreview.TextAlignment=TextAlignment.Center;Add(new Border{Background=AccentFill(),CornerRadius=new CornerRadius(8),Padding=new Thickness(12),Child=accentPreview});
+            var swatchRow=new Grid{ColumnSpacing=12};swatchRow.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});swatchRow.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+            var swatchInfo=new StackPanel{Spacing=3,VerticalAlignment=VerticalAlignment.Center};swatchInfo.Children.Add(Text("Accent preview",14));swatchInfo.Children.Add(Text("#"+Rgb(Tone("accent").Color).ToString("X6")+(GradientAccent?" · Gradient":" · Solid"),12));swatchRow.Children.Add(swatchInfo);
+            var swatch=new Border{Width=74,Height=30,CornerRadius=new CornerRadius(4),Background=AccentFill(),BorderBrush=Tone("line"),BorderThickness=new Thickness(1),IsHitTestVisible=false,VerticalAlignment=VerticalAlignment.Center};Grid.SetColumn(swatch,1);swatchRow.Children.Add(swatch);Add(swatchRow);
             var lang=new ComboBox{Header=L("Language"),ItemsSource=new[]{"English","Français"},SelectedIndex=language=="fr"?1:0,HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!busy};lang.SelectionChanged+=(s,e)=>{string value=lang.SelectedIndex==1?"fr":"en";if(value==language)return;SetPref("language",value);language=value;Render();};Add(lang);
-            Add(Micro("Receiving"));Add(Text(ReceiveDirectory,12));Add(Button("Choose receive folder",async(s,e)=>await ChooseReceiveFolder()));Add(Button("Reset receive folder",(s,e)=>{try{receiveLocations.Add(ReceiveDirectory);SetPref("receive-locations",System.Text.Json.JsonSerializer.Serialize(receiveLocations));SetPref("receive-folder","");receiveOverride="";Render();}catch(Exception ex){Status.Text=ex.Message;}}));
+            EndCard();}
+            else if(settingsPage=="Receiving"){
+            SettingsSection("Receiving");Add(Text("Save received files to",14,true));Add(Text(ReceiveDirectory,13));Add(Button("Choose receive folder",async(s,e)=>await ChooseReceiveFolder()));Add(Button("Reset receive folder",(s,e)=>{try{receiveLocations.Add(ReceiveDirectory);SetPref("receive-locations",System.Text.Json.JsonSerializer.Serialize(receiveLocations));SetPref("receive-folder","");receiveOverride="";Render();}catch(Exception ex){Status.Text=ex.Message;}}));
             Add(Button(quickPeer==""?"Enable trusted quick receive":"Disable trusted quick receive",async(s,e)=>await ToggleQuickReceive()));Add(Text(quickPeer!=""&&quickPeer==peer?"Quick receive enabled for the verified device only.":"Explicit approval is required.",12));
-            Add(Micro("General"));
+            EndCard();}
+            else if(settingsPage=="Device & trust"){
+            SettingsSection("Device & trust");
             Add(Text("THIS DEVICE",12,true));Add(DeviceCard(alias,"This PC",false,null));Add(Button("Rename device",async(s,e)=>await RenameDevice()));Add(Button("Pair with a QR code",ShowQr));var visibility=new ToggleSwitch{Header=L("Visible to nearby devices"),IsOn=visible,IsEnabled=!busy};visibility.Toggled+=async(s,e)=>{if(busy||visible==visibility.IsOn)return;try{AtomicPreferences.Write(Path.Combine(root,"visibility.txt"),visibility.IsOn.ToString());}catch(Exception ex){Status.Text="Could not save visibility: "+ex.Message;visibility.IsOn=visible;return;}visible=visibility.IsOn;if(visible)await Refresh();else await Work(()=>{if(StopPresence()!=0)throw new IOException("Could not hide device");return "Hidden from nearby devices";});};Add(visibility);Add(Button(showIdentityDetails?"Hide security details":"Security details",(s,e)=>{showIdentityDetails=!showIdentityDetails;Render();}));if(showIdentityDetails){Add(IdentityMosaic(fingerprint));Add(Text(fingerprint,13));Add(Button("Copy identity (advanced)",(s,e)=>{if(fingerprint=="")return;var d=new DataPackage();d.SetText(fingerprint);Clipboard.SetContent(d);Status.Text="Identity copied";}));}
             Add(Text("TRUSTED DEVICE",12,true));if(verifiedPeers.Count>0&&peer!=verifiedPeers.Keys.First())Add(Button("Trust QR-connected device",async(s,e)=>await TrustConnected()));Add(Button("Trust a verified device card",Pair));
             var autoSend=new ToggleSwitch{Header="Send on selecting trusted recipient",IsOn=AutoSend,IsEnabled=!busy&&peer!=""};autoSend.Toggled+=(s,e)=>{if(autoSend.IsOn==AutoSend)return;SetPref("automatic-send",autoSend.IsOn?"true":"false");};Add(autoSend);Add(Text("Only an explicitly selected, certificate-pinned recipient can receive automatically initiated sends.",12));Add(Text(peer==""?"No saved device":showIdentityDetails?peer:"One saved device",13));Add(Button("Find nearby devices",async(s,e)=>{SaveForm();page="Send";Render();await RefreshNearby();}));
             if(peer!="")Add(Button("Forget device",async(s,e)=>{if(busy||offerDialog)return;offerDialog=true;try{var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Forget trusted device?",Content="Remove its saved identity. Files already received are not affected.",PrimaryButtonText="Forget",CloseButtonText="Cancel"};if(await ShowStyled(dialog)==ContentDialogResult.Primary)await Work(()=>{Request(new(){["op"]="forget"});peer="";SetPref("quick-peer","");quickPeer="";SetPref("automatic-send","false");return "Device forgotten";});}finally{offerDialog=false;}}));
-            AddFeedbackSettings();AddIntegrationSettings();Add(Button("Privacy and security",async(s,e)=>{if(offerDialog||busy)return;offerDialog=true;try{await ShowStyled(new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Privacy and security",Content=Text("SendNear discovers devices on the attached local network. Files are encrypted in transit and verified before publication. Favorites do not grant trust. Quick receive is restricted to an explicitly verified certificate. No cloud account is required."),CloseButtonText="Done"});}finally{offerDialog=false;}}));Add(Micro("Connection"));Add(Button("Network port: "+controlPort,async(s,e)=>await ChangePort()));Add(Button("Connection diagnostics",async(s,e)=>await Diagnostics()));Add(Button("Retry visibility",async(s,e)=>await Refresh()));Add(Button("Connect manually",async(s,e)=>await ManualAddress()));
-            Add(Text("SendNear internal beta · encrypted transfers with explicit approval. Up to 32 files and 64 GiB per batch, subject to free storage. Keep both apps open.",13));
+            EndCard();}
+            else if(settingsPage=="Notifications & sound")AddFeedbackSettings();
+            else if(settingsPage=="Desktop integration")AddIntegrationSettings();
+            else if(settingsPage=="Privacy"){SettingsSection("Privacy");Add(Button("Privacy and security",async(s,e)=>{if(offerDialog||busy)return;offerDialog=true;try{await ShowStyled(new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Privacy and security",Content=Text("SendNear discovers devices on the attached local network. Files are encrypted in transit and verified before publication. Favorites do not grant trust. Quick receive is restricted to an explicitly verified certificate. No cloud account is required."),CloseButtonText="Done"});}finally{offerDialog=false;}}));EndCard();}
+            else if(settingsPage=="Connection"){SettingsSection("Connection");Add(Button("Network port: "+controlPort,async(s,e)=>await ChangePort()));Add(Button("Connection diagnostics",async(s,e)=>await Diagnostics()));Add(Button("Retry visibility",async(s,e)=>await Refresh()));Add(Button("Connect manually",async(s,e)=>await ManualAddress()));
+            EndCard();Add(Text("Transfers use your local network. Up to 32 files and 64 GiB per batch, subject to available storage.",13));}
         }
     }
     private async Task Diagnostics(){await Work(()=>{var local=Request(new(){["op"]="local_addresses"})["addresses"]!.AsArray();var found=Request(new(){["op"]="nearby"})["devices"]!.AsArray();nearby=found;return "Local IPv4 routes: "+local.Count+"; nearby devices: "+found.Count+". "+(!visible?"Visibility is off. Enable it to receive.":!presenceReady?"Visibility was not confirmed. Retry visibility.":local.Count==0?"Connect both devices to the same local network.":found.Count==0?"Open SendNear on the other device on the same network; check isolation or VPN, then scan or connect manually.":"Discovery is working; identity and transfer connectivity are verified on send.");});}
-    private FrameworkElement SelectionActions(){
-        var grid=new Grid{ColumnSpacing=8,RowSpacing=8,HorizontalAlignment=HorizontalAlignment.Stretch};
+    private FrameworkElement SelectionActions(bool compact=false){
+        var grid=new Grid{ColumnSpacing=8,RowSpacing=8,HorizontalAlignment=HorizontalAlignment.Stretch,MaxWidth=compact?560:480};
         for(int i=0;i<3;i++)grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
         for(int i=0;i<2;i++)grid.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
         string[] labels={"Add files","Media","Paste","Text","Folder","App packages"};
         string[] icons={"\uE8A5","\uEB9F","\uE77F","\uE8D2","\uE8B7","\uE71D"};
         RoutedEventHandler[] handlers={Pick,PickMedia,PasteSelection,AddText,PickFolder,PickPackages};
         for(int i=0;i<labels.Length;i++){
-            var tile=Button(labels[i],handlers[i]);var content=new StackPanel{Spacing=5,HorizontalAlignment=HorizontalAlignment.Center};
-            content.Children.Add(new FontIcon{Glyph=icons[i],FontSize=19,HorizontalAlignment=HorizontalAlignment.Center});content.Children.Add(Text(labels[i],12,true));tile.Content=content;
-            tile.Padding=new Thickness(9,10,9,10);tile.HorizontalAlignment=HorizontalAlignment.Stretch;tile.MinHeight=66;tile.IsEnabled=!busy;
+            var tile=Button(labels[i],handlers[i],!compact&&i==0);var content=new StackPanel{Spacing=compact?3:7,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
+            content.Children.Add(new FontIcon{Glyph=icons[i],FontSize=compact?17:22,Foreground=Tone(!compact&&i==0?"accentInk":"ink"),HorizontalAlignment=HorizontalAlignment.Center});var caption=Text(labels[i],compact?12:13,true);if(!compact&&i==0)caption.Foreground=Tone("accentInk");caption.TextAlignment=TextAlignment.Center;content.Children.Add(caption);tile.Content=content;
+            tile.Padding=compact?new Thickness(6,6,6,6):new Thickness(10,14,10,14);tile.HorizontalAlignment=HorizontalAlignment.Stretch;tile.HorizontalContentAlignment=HorizontalAlignment.Stretch;tile.MinHeight=compact?58:88;tile.MinWidth=0;tile.IsEnabled=!busy;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(tile,labels[i]);Grid.SetColumn(tile,i%3);Grid.SetRow(tile,i/3);grid.Children.Add(tile);
         }return grid;
     }

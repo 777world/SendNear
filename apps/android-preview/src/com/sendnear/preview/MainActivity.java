@@ -106,6 +106,8 @@ public final class MainActivity extends Activity {
         if(busy&&transferBar!=null){try{
             long[] p=Engine.progress();if(cancelTransferButton!=null){cancelTransferButton.setVisibility(transferRunning&&p!=null&&p[0]>0?View.VISIBLE:View.GONE);cancelTransferButton.setEnabled(!cancelRequested);}
             SavingProgress saved=saving;
+            measuredSignal=p!=null&&p.length>=3?TransferMotion.measured(p[0],p[1],p[2],cancelRequested||!saved.phase.isEmpty()):-1;
+            if(receiveOrbit!=null&&transferRunning)receiveOrbit.setMeasured(true,receivingTransfer,measuredSignal);
             if(receivingTransfer&&!saved.phase.isEmpty()){
                 int value=saved.total>0?(int)Math.min(990,1000.0*saved.done/saved.total):0;
                 if(transferPercent!=null)transferPercent.setText("");
@@ -123,7 +125,7 @@ public final class MainActivity extends Activity {
                 if(transferBar.getVisibility()!=barVisibility)transferBar.setVisibility(barVisibility);
                 if(approvalIndicator!=null&&approvalIndicator.getVisibility()!=(pending?View.VISIBLE:View.GONE))approvalIndicator.setVisibility(pending?View.VISIBLE:View.GONE);
                 if(transferBar.isIndeterminate()==known)transferBar.setIndeterminate(!known);
-                if(known&&transferBar.getProgress()!=Math.min(990,permille))transferBar.setProgress(Math.min(990,permille),android.animation.ValueAnimator.areAnimatorsEnabled());
+                if(known&&transferBar.getProgress()!=Math.min(990,permille))transferBar.setProgress(Math.min(990,permille),animationAllowed());
                 String detail=p[0]==1?"Waiting for acceptance":p[0]==2?"Preparing and authenticating":p[0]==5?"Verifying current file · "+android.text.format.Formatter.formatFileSize(MainActivity.this,p[1])+" / "+android.text.format.Formatter.formatFileSize(MainActivity.this,p[2]):(p[0]==4||p[0]==3&&p[1]>=p[2])?(receivingTransfer?"Finalizing received file":"Waiting for receiver verification"):android.text.format.Formatter.formatFileSize(MainActivity.this,p[1])+" / "+android.text.format.Formatter.formatFileSize(MainActivity.this,p[2]);
                 if(known)detail+=transferMetrics(p[0]==5?"native verification":"network",p[1],p[2]);else resetTransferRate();
                   if(cancelRequested)detail="Cancelling transfer…";if(!detail.contentEquals(transferDetail.getText()))transferDetail.setText(detail);
@@ -150,10 +152,13 @@ public final class MainActivity extends Activity {
     private android.net.wifi.WifiManager.MulticastLock visibilityMulticast;
     private LinearLayout deviceRows;
     private TextView nearbyCountLabel;
-    private Button scanButton;
+    private View scanButton;
+    private TextView discoveryHeading;
+    private DiscoveryOrbit discoverySignal;
     private LinearLayout discoveryEmpty;
     private TextView receiveState,receiveHint;
     private DiscoveryOrbit receiveOrbit;
+    private float measuredSignal=-1f;
     private String renderedDevices="";
     private final android.os.Handler discoveryHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable discoverTick=new Runnable(){public void run(){if(!foreground)return;if(!busy&&!offerDialog&&!pickerOpen){if(fingerprint.isEmpty())refreshIdentity();else refreshNearby(false);}discoveryHandler.postDelayed(this,1000);}};
@@ -239,12 +244,28 @@ public final class MainActivity extends Activity {
         LinearLayout copy=stack();copy.setMinimumWidth(0);row.addView(copy,new LinearLayout.LayoutParams(0,-2,1));TextView title=text(label,14,fg,true);add(copy,title,0);
         if(value!=null&&!value.isEmpty()){TextView current=text(value,12,muted,false);current.setMaxLines(2);current.setEllipsize(android.text.TextUtils.TruncateAt.END);add(copy,current,3);}
         row.addView(new UiGlyph(this,"chevron",muted),new LinearLayout.LayoutParams(dp(18),dp(18)));
-        boolean safe=label.equals("Animation style")||label.equals("Signal shape");
-        row.setContentDescription(L(label)+(value==null||value.isEmpty()?"":": "+L(value)));row.setClickable(!busy||(transferRunning&&safe));row.setFocusable(true);row.setOnClickListener(v->{if(!busy||(transferRunning&&safe))action.run();});return row;
+        boolean safe=label.equals("Animation style");
+        row.setContentDescription(L(label)+(value==null||value.isEmpty()?"":": "+L(value)));row.setFocusable(true);row.setOnClickListener(v->{if(!busy||(transferRunning&&safe))action.run();});row.setEnabled(!busy||(transferRunning&&safe));return row;
     }
     private void title(String a,String b){add(body,text(a,24,fg,true),0);add(body,text(b,13,muted,false),5);}
     private LinearLayout box(){LinearLayout l=stack();l.setPadding(dp(16),dp(14),dp(16),dp(14));l.setBackground(shape(panel,10,true));return l;}
-    private void section(String s){TextView label=text(s,10,muted,true);label.setTypeface(displayFont,Typeface.BOLD);label.setLetterSpacing(.16f);add(body,label,18);}
+    private void markHeading(TextView label){
+        if(android.os.Build.VERSION.SDK_INT>=28)label.setAccessibilityHeading(true);
+    }
+    private void section(String s){TextView label=text(s,12,muted,true);label.setTypeface(displayFont,Typeface.BOLD);label.setLetterSpacing(.08f);markHeading(label);if(tab.equals("Settings"))label.setTag("settings-section:"+s);add(body,label,16);}
+    private void settingsIndex(){
+        if(!tab.equals("Settings")||offerDialog||pickerOpen)return;
+        String[] names={"Appearance","Motion","Notifications & sound","Receiving","This device","Trusted device","System integration","About","Connection"};
+        String[] anchors={"APPEARANCE","Motion","NOTIFICATIONS & SOUND","RECEIVING","THIS DEVICE","TRUSTED DEVICE","SYSTEM INTEGRATION","ABOUT","CONNECTION"};
+        new NearPanel().setTitle("Settings sections").setItems(names,(dialog,which)->{
+            View target=body.findViewWithTag("settings-section:"+anchors[which]);
+            if(target!=null&&pageScroll!=null){pageScroll.post(()->{if(tab.equals("Settings")&&target.isAttachedToWindow()){
+                int y=Math.max(0,target.getTop()-dp(12));
+                if(animationAllowed())pageScroll.smoothScrollTo(0,y);else pageScroll.scrollTo(0,y);
+                target.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED);
+            }});}
+        }).setNegativeButton("Done",null).show();
+    }
     private void saveForm(){if(address!=null){endpoint=address.getText().toString().trim();listener=listen.isChecked();getPreferences(0).edit().putString("endpoint",endpoint).putBoolean("listen",listener).apply();}address=null;listen=null;}
     private JSONObject obj(String op){JSONObject j=new JSONObject();try{j.put("op",op);}catch(Exception e){throw new RuntimeException(e);}return j;}
     private JSONObject request(JSONObject req)throws Exception{
@@ -289,8 +310,7 @@ public final class MainActivity extends Activity {
         }).setOnDismissListener(d->finishDialog(null)).show();
     }
     private boolean validAlias(String s){return s.matches("[\\p{L}\\p{N}][\\p{L}\\p{N} -]{0,47}")&&s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=64;}
-    private LinearLayout deviceCard(String name,String detail,boolean phone,Runnable action){
-        boolean active=detail.startsWith("Selected");
+    private LinearLayout deviceCard(String name,String detail,boolean phone,boolean active,Runnable action){
         LinearLayout card=new LinearLayout(this);card.setGravity(android.view.Gravity.CENTER_VERTICAL);card.setPadding(dp(8),dp(10),dp(8),dp(10));
         card.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22808080),shape(active?accentSoft:panel,9,false),null));
         DeviceGlyph glyph=new DeviceGlyph(this,phone,active?accent:fg);card.addView(glyph,new LinearLayout.LayoutParams(dp(32),dp(32)));
@@ -351,14 +371,19 @@ public final class MainActivity extends Activity {
         for(int i=0;i<nearby.length();i++){JSONObject n=nearby.optJSONObject(i);if(n!=null&&id.equals(n.optString("id")))return n;}
         return manualDevice!=null&&id.equals(manualDevice.optString("id"))?manualDevice:null;
     }
+    private int deviceSection(String id){
+        if(isNearby(id))return 0;
+        if(manualDevice!=null&&id.equals(manualDevice.optString("id")))return 1;
+        return favorites.containsKey(id)||id.equals(peer)?2:3;
+    }
     private void populateDevices(){
         if(deviceRows==null)return;
         if(manualDevice!=null)observedDevices.put(manualDevice.optString("id"),manualDevice);
         for(int i=0;i<nearby.length();i++){JSONObject d=nearby.optJSONObject(i);if(d!=null)observedDevices.put(d.optString("id"),d);}
         for(java.util.Map.Entry<String,JSONObject> entry:favorites.entrySet())if(!observedDevices.containsKey(entry.getKey()))observedDevices.put(entry.getKey(),entry.getValue()); while(observedDevices.size()>favorites.size()+32){String stale=null;for(String key:observedDevices.keySet())if(!favorites.containsKey(key)){stale=key;break;}if(stale==null)break;observedDevices.remove(stale);}
-        String count=L("Nearby devices")+(nearby.length()>0?" ("+nearby.length()+")":"");
+        String count=L(favoritesOnly?"Favorites":"Devices");
         if(nearbyCountLabel!=null&&!count.contentEquals(nearbyCountLabel.getText()))nearbyCountLabel.setText(count);
-        if(discoveryEmpty!=null){int state=!favoritesOnly&&nearby.length()==0&&manualDevice==null&&favorites.isEmpty()?View.VISIBLE:View.GONE;if(discoveryEmpty.getVisibility()!=state)discoveryEmpty.setVisibility(state);}
+        if(discoveryEmpty!=null){int state=!favoritesOnly&&nearby.length()==0&&observedDevices.isEmpty()?View.VISIBLE:View.GONE;if(discoveryEmpty.getVisibility()!=state)discoveryEmpty.setVisibility(state);}
         // Only visible row metadata affects rendering; route/card changes use currentDevice at tap time.
         JSONArray model=new JSONArray();
         for(JSONObject d:observedDevices.values()){
@@ -367,17 +392,25 @@ public final class MainActivity extends Activity {
         String key=model.toString()+"|"+selectedDeviceId+"|"+selected.isEmpty()+"|"+tab+"|"+busy+"|"+favoritesOnly+"|"+favorites.keySet()+"|"+peer+"|"+missedPeers;
         if(!key.equals(renderedDevices)){
             renderedDevices=key;deviceRows.removeAllViews();
-            ArrayList<JSONObject> ordered=new ArrayList<>(observedDevices.values());ordered.sort((x,y)->Boolean.compare(favorites.containsKey(y.optString("id")),favorites.containsKey(x.optString("id"))));for(JSONObject remembered:ordered){
+            ArrayList<JSONObject> ordered=new ArrayList<>(observedDevices.values());
+            ordered.sort(java.util.Comparator.comparingInt((JSONObject d)->deviceSection(d.optString("id")))
+                .thenComparing(d->!favorites.containsKey(d.optString("id"))));
+            String[] sections={"Nearby devices","Direct connections","Saved devices","Previously seen"};
+            int previous=-1;
+            for(JSONObject remembered:ordered){
                 String id=remembered.optString("id");if(favoritesOnly&&!favorites.containsKey(id))continue;JSONObject dev=currentDevice(id);boolean available=dev!=null;
-                boolean online=false;for(int i=0;i<nearby.length();i++){JSONObject n=nearby.optJSONObject(i);if(n!=null&&id.equals(n.optString("id"))){online=true;break;}}
+                int section=deviceSection(id);boolean online=section==0;
+                if(section!=previous){
+                    TextView label=text(sections[section],13,muted,true);
+                    label.setPadding(dp(8),dp(4),0,0);markHeading(label);add(deviceRows,label,6);previous=section;
+                }
                 String detail=!online?(available?"Manual address":"Offline"):id.equals(selectedDeviceId)?"Selected":"Nearby";
                  if(verifiedPeers.containsKey(id)){int misses=missedPeers.getOrDefault(id,0);detail=misses>=2?"Connection lost":misses==1?"Checking connection":"Connected · verified";}else if(id.equals(peer))detail=online?"Trusted · nearby":"Trusted · not connected";
                 JSONObject rowData=available?dev:remembered;
-                LinearLayout row=deviceCard(rowData.optString("name"),detail+(favorites.containsKey(id)?" \u00b7 Favorite":""),"phone".equals(rowData.optString("platform")),available?()->{
+                LinearLayout row=deviceCard(rowData.optString("name"),detail+(favorites.containsKey(id)?" \u00b7 Favorite":""),"phone".equals(rowData.optString("platform")),available&&id.equals(selectedDeviceId),available?()->{
                     if(busy||offerDialog||pickerOpen)return;JSONObject latest=currentDevice(id);if(latest==null)return;
                     selectedDeviceId=id;populateDevices();if(!selected.isEmpty()&&id.equals(peer)&&getPreferences(0).getBoolean("automatic_send",false))chooseDevice(latest);
                 }:null);
-                if(!available)row.setAlpha(.65f);
                 LinearLayout item=new LinearLayout(this);item.setGravity(android.view.Gravity.CENTER_VERTICAL);item.addView(row,new LinearLayout.LayoutParams(0,-2,1));item.addView(iconAction("info","Details for "+rowData.optString("name"),()->peerDetails(id)),new LinearLayout.LayoutParams(dp(48),dp(48)));add(deviceRows,item,2);
             }
         }
@@ -428,11 +461,19 @@ public final class MainActivity extends Activity {
         final boolean[] changed={false};
         new NearPanel().setTitle(device.optString("name","Device")).setView(content).setNegativeButton("Done",null).setPositiveButton(favorites.containsKey(id)?"Remove favorite":"Add favorite",(d,i)->changed[0]=true).setOnDismissListener(d->finishDialog(()->{if(changed[0])toggleFavorite(id,device);})).show();
     }
-    private void updateScanButton(){if(scanButton!=null&&scanButton.isEnabled()==busy)scanButton.setEnabled(!busy);}
+    private void updateScanButton(){
+        if(scanButton!=null){scanButton.setEnabled(!busy&&!scanning);scanButton.setAlpha(scanButton.isEnabled()?1f:.55f);}
+        if(discoveryHeading!=null){
+            String state=L(scanning?"Looking for devices":"No devices nearby");
+            if(!state.contentEquals(discoveryHeading.getText()))discoveryHeading.setText(state);
+            discoverySignal.setMotionAllowed(scanning&&!busy&&animationAllowed());
+        }
+    }
     private LinearLayout createDiscoveryEmpty(){
         LinearLayout empty=stack();empty.setGravity(android.view.Gravity.CENTER_HORIZONTAL);empty.setPadding(dp(16),dp(14),dp(16),dp(14));
-        DiscoveryOrbit orbit=new DiscoveryOrbit(this,accent,line);orbit.setStyle(animationStyle());orbit.setShape(signalShape());orbit.setMotionAllowed(animationAllowed());empty.addView(orbit,new LinearLayout.LayoutParams(dp(64),dp(64)));
-        TextView heading=text("Looking for devices",15,fg,true);heading.setGravity(17);add(empty,heading,7);
+        discoverySignal=new DiscoveryOrbit(this,accent,muted,panel,sunken);discoverySignal.setStyle(animationStyle());discoverySignal.setShape(signalShape());
+        empty.addView(discoverySignal,new LinearLayout.LayoutParams(dp(80),dp(48)));
+        discoveryHeading=text("",15,fg,true);discoveryHeading.setGravity(17);add(empty,discoveryHeading,7);
         TextView hint=text("Open SendNear on another device on the same Wi-Fi.",12,muted,false);hint.setGravity(17);add(empty,hint,5);
         return empty;
     }
@@ -606,7 +647,7 @@ public final class MainActivity extends Activity {
     private void perform(Work work,Runnable onSuccess){perform(work,onSuccess,null);}
     private void perform(Work work,Runnable onSuccess,java.util.function.BiConsumer<Boolean,String> completion){
         if(busy||destroyed)return;
-        saveForm();resetTransferRate();busy=true;lastTransferPermille=0;message="Working…";render();
+        saveForm();resetTransferRate();busy=true;lastTransferPermille=0;measuredSignal=-1;message="Working…";render();
         worker.execute(()->{
             if(destroyed)return;
             String result;boolean ok=false;
@@ -633,7 +674,7 @@ public final class MainActivity extends Activity {
         if(!navigationRender){cachedSettings=null;cachedSettingsState="";}
         else if(cachedSettings!=null&&renderedTab.equals("Settings")&&!tab.equals("Settings"))detach(cachedSettings);
         if(cachedSendChoices!=null){for(LinearLayout row:cachedSendChoices)detach(row);if(busy)cachedSendChoices=null;}
-        long renderStart=android.os.SystemClock.elapsedRealtimeNanos();if(pageScroll!=null&&!renderedTab.isEmpty())scrollPositions.put(renderedTab,pageScroll.getScrollY());renderedTab=tab;address=null;listen=null;deviceRows=null;nearbyCountLabel=null;destinationAction=null;scanButton=null;discoveryEmpty=null;receiveState=null;receiveHint=null;receiveOrbit=null;renderedDevices="";root=stack();root.setBackgroundColor(bg);root.setPadding(0,0,0,0);
+        long renderStart=android.os.SystemClock.elapsedRealtimeNanos();if(pageScroll!=null&&!renderedTab.isEmpty())scrollPositions.put(renderedTab,pageScroll.getScrollY());renderedTab=tab;address=null;listen=null;deviceRows=null;nearbyCountLabel=null;destinationAction=null;scanButton=null;discoveryEmpty=null;discoverySignal=null;discoveryHeading=null;receiveState=null;receiveHint=null;receiveOrbit=null;renderedDevices="";root=stack();root.setBackgroundColor(bg);root.setPadding(0,0,0,0);
         LinearLayout top=new LinearLayout(this);top.setGravity(android.view.Gravity.CENTER_VERTICAL);top.setPadding(dp(12),0,dp(8),0);
         if(tab.equals("Send")||tab.equals("Receive")){
             ImageView logo=new ImageView(this);logo.setContentDescription("SendNear");logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -645,11 +686,15 @@ public final class MainActivity extends Activity {
                     logo.animate().alpha(1).scaleX(1).scaleY(1).setDuration(440)
                         .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();});
             }
-        }else{TextView title=text(tab.equals("History")?"Activity":tab,20,fg,true);title.setTypeface(displayFont,Typeface.BOLD);top.addView(title);}
+        }else{TextView title=text(tab.equals("History")?"Activity":tab,20,fg,true);title.setTypeface(displayFont,Typeface.BOLD);markHeading(title);top.addView(title);}
         top.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
-        if(tab.equals("Send")){top.addView(iconAction("qr","Scan a pairing code",this::pairSheet));}
+        if(tab.equals("Send")){top.addView(iconAction("qr","Pair with a QR code",this::pairSheet));}
         if(tab.equals("Receive")){
             top.addView(iconAction("info","Device information",this::showDeviceInfo));
+        }
+        if(tab.equals("Settings")){
+            Button sections=button("Sections",false,this::settingsIndex);
+            sections.setContentDescription(L("Settings sections"));top.addView(sections,new LinearLayout.LayoutParams(-2,dp(48)));
         }
         // Settings is already available in the bottom navigation.
         root.addView(top,new LinearLayout.LayoutParams(-1,dp(tab.equals("Send")||tab.equals("Receive")?64:56)));
@@ -667,6 +712,7 @@ public final class MainActivity extends Activity {
             destinationAction=button("Select a nearby device",true,()->{JSONObject d=destination();if(d!=null)chooseDevice(d);});add(action,destinationAction,0);add(root,action,0);updateDestination();
         }
         status=text("",12,muted,false);status.setPadding(dp(16),dp(7),dp(16),dp(7));status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);add(root,status,0);updateStatus();
+        String previousDetail=navigationRender&&transferRunning&&transferDetail!=null?transferDetail.getText().toString():"";
         transferBar=null;transferDetail=null;cancelTransferButton=null;approvalIndicator=null;transferTitle=null;transferPercent=null;
         if(busy){
             LinearLayout card=stack();card.setPadding(dp(12),dp(10),dp(12),dp(10));card.setBackground(shape(panel,14,true));
@@ -676,18 +722,29 @@ public final class MainActivity extends Activity {
             transferTitle.setMaxLines(1);transferTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams titleParams=new LinearLayout.LayoutParams(0,-2,1);titleParams.leftMargin=dp(8);header.addView(transferTitle,titleParams);
             transferPercent=text(!saving.phase.isEmpty()?"":lastTransferPermille>0?Math.min(99,lastTransferPermille/10)+"%":"",21,fg,true);header.addView(transferPercent);
-            if(transferRunning){cancelTransferButton=button("Cancel transfer",false,this::cancelTransfer);cancelTransferButton.setTextSize(11);cancelTransferButton.setMinHeight(dp(40));cancelTransferButton.setPadding(dp(8),0,dp(8),0);cancelTransferButton.setEnabled(!cancelRequested);LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-2,dp(40));cp.leftMargin=dp(10);header.addView(cancelTransferButton,cp);}
+            if(transferRunning){cancelTransferButton=button("Cancel transfer",false,this::cancelTransfer);cancelTransferButton.setTextSize(13);cancelTransferButton.setMinHeight(dp(48));cancelTransferButton.setPadding(dp(8),0,dp(8),0);cancelTransferButton.setEnabled(!cancelRequested);LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-2,-2);cp.leftMargin=dp(10);header.addView(cancelTransferButton,cp);}
             add(card,header,0);
             transferBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);transferBar.setMax(1000);transferBar.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));transferBar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(accent));transferBar.setIndeterminate(lastTransferPermille==0);transferBar.setProgress(lastTransferPermille);card.addView(transferBar,new LinearLayout.LayoutParams(-1,dp(10)));
             LinearLayout progressLine=new LinearLayout(this);progressLine.setGravity(android.view.Gravity.CENTER_VERTICAL);
             if(transferRunning){approvalIndicator=requestMark(32);approvalIndicator.setVisibility(View.GONE);progressLine.addView(approvalIndicator,new LinearLayout.LayoutParams(dp(32),dp(32)));}
-            transferDetail=text(!saving.phase.isEmpty()?saving.phase:lastTransferPermille>0?"Finalizing transfer":"Preparing…",12,muted,false);progressLine.addView(transferDetail,new LinearLayout.LayoutParams(0,-2,1));add(card,progressLine,4);
+            transferDetail=text(!saving.phase.isEmpty()?saving.phase:!previousDetail.isEmpty()?previousDetail:lastTransferPermille>0?"":"Preparing…",12,muted,false);progressLine.addView(transferDetail,new LinearLayout.LayoutParams(0,-2,1));add(card,progressLine,4);
             LinearLayout.LayoutParams cardParams=new LinearLayout.LayoutParams(-1,-2);cardParams.setMargins(dp(12),dp(4),dp(12),dp(8));root.addView(card,cardParams);
         }
         View divider=new View(this);divider.setBackgroundColor(line);root.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
         bar=new LinearLayout(this);bar.setBackgroundColor(panel);String[] tabs={"Receive","Send","History","Settings"},labels={"Receive","Send","Activity","Settings"},icons={"receive","send","history","settings"};
-        for(int i=0;i<tabs.length;i++){final String t=tabs[i];boolean on=tab.equals(t);LinearLayout item=stack();item.setGravity(android.view.Gravity.CENTER);item.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(panel,0,false),null));android.widget.FrameLayout pill=new FrameLayout(this);pill.setBackground(shape(on?accentSoft:panel,13,false));UiGlyph glyph=new UiGlyph(this,icons[i],on?accent:muted);FrameLayout.LayoutParams gp=new FrameLayout.LayoutParams(dp(18),dp(18),17);pill.addView(glyph,gp);item.addView(pill,new LinearLayout.LayoutParams(dp(52),dp(26)));TextView label=text(labels[i],10,on?fg:muted,on);label.setGravity(17);item.addView(label);item.setSelected(on);item.setContentDescription(labels[i]);item.setClickable(!busy||transferRunning);item.setFocusable(true);item.setOnClickListener(v->{navigateTab(t);});bar.addView(item,new LinearLayout.LayoutParams(0,dp(58),1));}
-        root.addView(bar,new LinearLayout.LayoutParams(-1,dp(58)));
+        for(int i=0;i<tabs.length;i++){
+            final String t=tabs[i];boolean on=tab.equals(t);LinearLayout item=stack();
+            item.setGravity(android.view.Gravity.CENTER);item.setPadding(dp(2),dp(5),dp(2),dp(5));item.setMinimumHeight(dp(56));
+            item.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(panel,0,false),null));
+            FrameLayout pill=new FrameLayout(this);pill.setBackground(shape(on?accentSoft:panel,13,false));
+            pill.addView(new UiGlyph(this,icons[i],on?accent:muted),new FrameLayout.LayoutParams(dp(20),dp(20),17));
+            item.addView(pill,new LinearLayout.LayoutParams(dp(48),dp(26)));
+            TextView label=text(labels[i],12,on?fg:muted,on);label.setGravity(17);item.addView(label);
+            item.setContentDescription(L(labels[i]));item.setSelected(on);item.setFocusable(true);
+            item.setOnClickListener(v->navigateTab(t));item.setEnabled(!busy||transferRunning);
+            bar.addView(item,new LinearLayout.LayoutParams(0,-1,1));
+        }
+        root.addView(bar,new LinearLayout.LayoutParams(-1,-2));
         setContentView(root);android.util.Log.d("SendNearPerf","render "+tab+" "+((android.os.SystemClock.elapsedRealtimeNanos()-renderStart)/1000000.0)+" ms");int restore=scrollPositions.getOrDefault(tab,0);scroll.post(()->{if(pageScroll==scroll)scroll.scrollTo(0,restore);});
     }
     private void updateStatus(){
@@ -699,12 +756,17 @@ public final class MainActivity extends Activity {
         LinearLayout heading=new LinearLayout(this);heading.setGravity(android.view.Gravity.CENTER_VERTICAL);
         nearbyCountLabel=text("Nearby devices",17,fg,true);nearbyCountLabel.setTypeface(displayFont,Typeface.BOLD);nearbyCountLabel.setMaxLines(2);
         heading.addView(nearbyCountLabel,new LinearLayout.LayoutParams(0,-2,1));
-        View filter=iconAction(favoritesOnly?"star-filled":"star",favoritesOnly?"Show all devices":"Show favorites",()->{favoritesOnly=!favoritesOnly;render();});
+        ToggleButton filter=new ToggleButton(this);
+        filter.setTextOn("★");filter.setTextOff("☆");filter.setChecked(favoritesOnly);filter.setTextSize(21);
+        filter.setPadding(0,0,0,0);filter.setTextColor(new android.content.res.ColorStateList(
+            new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{accent,muted}));
+        filter.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(bg,8,false),null));
+        filter.setEnabled(!busy);filter.setContentDescription(L("Show favorites"));filter.setTooltipText(L("Show favorites"));
+        filter.setOnCheckedChangeListener((v,on)->{favoritesOnly=on;populateDevices();});
         heading.addView(filter,new LinearLayout.LayoutParams(dp(48),dp(48)));
-        View scan=iconAction("refresh","Scan again",()->refreshNearby(true));heading.addView(scan,new LinearLayout.LayoutParams(dp(48),dp(48)));add(body,heading,12);
+        scanButton=iconAction("refresh","Scan again",()->refreshNearby(true));heading.addView(scanButton,new LinearLayout.LayoutParams(dp(48),dp(48)));add(body,heading,12);
         LinearLayout c=stack();c.setBackground(shape(panel,12,true));c.setPadding(dp(8),dp(4),dp(8),dp(4));
         deviceRows=stack();add(c,deviceRows,0);discoveryEmpty=createDiscoveryEmpty();add(c,discoveryEmpty,0);add(body,c,2);
-        if(favoritesOnly)add(body,text("Favorites only",12,muted,false),6);
         Button manual=button("Connect by address",false,()->manualAddress(""));manual.setTextColor(fg);manual.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(bg,8,false),null));add(body,manual,4);
         populateDevices();
     }
@@ -715,54 +777,93 @@ public final class MainActivity extends Activity {
     private Button destinationAction;
     private JSONObject destination(){for(int i=0;i<nearby.length();i++){JSONObject d=nearby.optJSONObject(i);if(d!=null&&d.optString("id").equals(selectedDeviceId))return d;}return manualDevice!=null&&manualDevice.optString("id").equals(selectedDeviceId)?manualDevice:null;}
     private void updateDestination(){if(destinationAction==null)return;JSONObject d=destination();String label=d==null?"Select a nearby device":"Send to "+d.optString("name");if(!label.contentEquals(destinationAction.getText()))destinationAction.setText(label);destinationAction.setVisibility(View.VISIBLE);destinationAction.setSingleLine(false);destinationAction.setMaxLines(2);boolean enabled=!busy&&!selected.isEmpty()&&d!=null;if(destinationAction.isEnabled()!=enabled)destinationAction.setEnabled(enabled);float alpha=1f;if(destinationAction.getAlpha()!=alpha)destinationAction.setAlpha(alpha);}
-    private static final String[] SIGNAL_SHAPES={"WaveLink","Halo","Prism","Bloom","Flux","Constellation"};
-    private static final String[] SIGNAL_DESCRIPTIONS={"Interwoven signals and a breathing relay","Two tilted orbital paths with counterflow","Layered triangular paths and moving light","Three unfolding petals around a luminous core","Rounded rectangular circuits with flowing packets","A five-point constellation traced by moving stars"};
-    private String signalShape(){String value=getPreferences(0).getString("signal_shape","Constellation");return Arrays.asList(SIGNAL_SHAPES).contains(value)?value:"Constellation";}
-    private void chooseSignalShape(){
-        if(busy||offerDialog||pickerOpen)return;offerDialog=true;LinearLayout content=stack();content.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
-        int[] chosen={Math.max(0,Arrays.asList(SIGNAL_SHAPES).indexOf(signalShape()))};
-        DiscoveryOrbit preview=new DiscoveryOrbit(this,accent,line);preview.setStyle(animationStyle());preview.setShape(SIGNAL_SHAPES[chosen[0]]);preview.setMotionAllowed(animationAllowed());
-        int width=Math.min(dp(244),getResources().getDisplayMetrics().widthPixels-dp(96));content.addView(preview,new LinearLayout.LayoutParams(width,Math.round(width*.64f)));
-        TextView description=text(SIGNAL_DESCRIPTIONS[chosen[0]],13,muted,false);description.setGravity(android.view.Gravity.CENTER);add(content,description,4);
-        RadioGroup choices=new RadioGroup(this);choices.setOrientation(RadioGroup.VERTICAL);
-        for(int i=0;i<SIGNAL_SHAPES.length;i++){RadioButton radio=new RadioButton(this);radio.setId(View.generateViewId());radio.setText(SIGNAL_SHAPES[i]);radio.setTextColor(fg);radio.setMinHeight(dp(44));radio.setButtonTintList(android.content.res.ColorStateList.valueOf(accent));radio.setTag(i);choices.addView(radio);}
-        choices.check(choices.getChildAt(chosen[0]).getId());choices.setOnCheckedChangeListener((group,id)->{View v=group.findViewById(id);if(v!=null){chosen[0]=(Integer)v.getTag();preview.setShape(SIGNAL_SHAPES[chosen[0]]);description.setText(SIGNAL_DESCRIPTIONS[chosen[0]]);}});add(content,choices,8);
-        new NearPanel().setTitle("Signal animation").setView(content).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,i)->{if(getPreferences(0).edit().putString("signal_shape",SIGNAL_SHAPES[chosen[0]]).commit())render();else message="Could not save signal shape";}).setOnDismissListener(d->finishDialog(null)).show();
+    private static final String[] SIGNAL_SHAPES=TransferMotion.SHAPES;
+    private static final String[] SIGNAL_DESCRIPTIONS={"File packets move directly between devices.","A curved path links both devices.","A sequence of files moves between devices.","Parallel lanes illustrate streaming data.","Two paths illustrate a device connection.","A single packet on a direct path."};
+    private String signalShape(){return TransferMotion.shape(getPreferences(0).getString("signal_shape","Flow"));}
+    private static final String[] MOTION_STYLES=TransferMotion.STYLES;
+    private String motionDescription(String style){
+        if(!getPreferences(0).getBoolean("animations",true))return "Interface animations are off.";
+        if(!android.animation.ValueAnimator.areAnimatorsEnabled())return "Android animations are disabled.";
+        switch(style){case "Snap":return "A quick horizontal transition.";case "Fade":return "A quiet opacity transition.";case "Settle":return "A gentle scale transition.";case "Minimal":return "A brief fade with less signal movement.";case "Disabled":return "No interface or signal animation.";default:return "A soft upward transition and fade.";}
     }
-    private String animationStyle(){return getPreferences(0).getString("animation_style","Smooth");}
+    private void replayPreview(DiscoveryOrbit preview,String style){
+        preview.animate().cancel();preview.setAlpha(1);preview.setTranslationX(0);preview.setTranslationY(0);preview.setScaleX(1);preview.setScaleY(1);
+        if(style.equals("Disabled")||!getPreferences(0).getBoolean("animations",true)||!android.animation.ValueAnimator.areAnimatorsEnabled())return;
+        preview.replay();long duration=240;
+        switch(style){
+            case "Snap":preview.setTranslationX(dp(8));preview.setAlpha(.84f);duration=180;break;
+            case "Fade":preview.setAlpha(.68f);duration=220;break;
+            case "Settle":preview.setScaleX(.98f);preview.setScaleY(.98f);preview.setAlpha(.86f);duration=280;break;
+            case "Minimal":preview.setAlpha(.9f);duration=110;break;
+            default:preview.setTranslationY(dp(12));preview.setAlpha(.74f);break;
+        }
+        preview.animate().translationX(0).translationY(0).scaleX(1).scaleY(1).alpha(1).setDuration(duration).setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f)).start();
+    }
+    private void chooseMotion(boolean shape){
+        if((busy&&(shape||!transferRunning))||offerDialog||pickerOpen)return;
+        offerDialog=true;LinearLayout content=stack();content.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        String[] options=shape?SIGNAL_SHAPES:MOTION_STYLES;
+        int[] chosen={Math.max(0,Arrays.asList(options).indexOf(shape?signalShape():animationStyle()))};
+        DiscoveryOrbit preview=new DiscoveryOrbit(this,accent,muted,panel,sunken);preview.setStyle(animationStyle());preview.setShape(signalShape());preview.setMotionAllowed(getPreferences(0).getBoolean("animations",true));
+        int width=Math.min(dp(244),getResources().getDisplayMetrics().widthPixels-dp(96));content.addView(preview,new LinearLayout.LayoutParams(width,Math.round(width*.64f)));
+        TextView description=text(shape?SIGNAL_DESCRIPTIONS[chosen[0]]:motionDescription(options[chosen[0]]),13,muted,false);
+        description.setGravity(android.view.Gravity.CENTER);add(content,description,4);
+        Button replay=button("Replay animation",false,()->replayPreview(preview,shape?animationStyle():options[chosen[0]]));
+        replay.setEnabled(getPreferences(0).getBoolean("animations",true)&&android.animation.ValueAnimator.areAnimatorsEnabled()&&!(shape?animationStyle():options[chosen[0]]).equals("Disabled"));add(content,replay,6);
+        RadioGroup choices=new RadioGroup(this);choices.setOrientation(RadioGroup.VERTICAL);
+        for(int i=0;i<options.length;i++){RadioButton radio=new RadioButton(this);radio.setId(View.generateViewId());radio.setText(options[i]);radio.setTypeface(bodyFont);radio.setTextColor(fg);radio.setMinHeight(dp(48));radio.setButtonTintList(android.content.res.ColorStateList.valueOf(accent));radio.setTag(i);choices.addView(radio);}
+        choices.check(choices.getChildAt(chosen[0]).getId());
+        choices.setOnCheckedChangeListener((group,id)->{
+            View radio=group.findViewById(id);if(radio==null)return;
+            chosen[0]=(Integer)radio.getTag();
+            if(shape){preview.setShape(options[chosen[0]]);description.setText(SIGNAL_DESCRIPTIONS[chosen[0]]);}
+            else{preview.setStyle(options[chosen[0]]);description.setText(motionDescription(options[chosen[0]]));}
+            String style=shape?animationStyle():options[chosen[0]];
+            replay.setEnabled(getPreferences(0).getBoolean("animations",true)&&android.animation.ValueAnimator.areAnimatorsEnabled()&&!style.equals("Disabled"));
+            replayPreview(preview,style);
+        });
+        add(content,choices,8);
+        new NearPanel().setTitle(shape?"Signal animation":"Animation style").setView(content)
+            .setNegativeButton("Cancel",null).setPositiveButton("Save",(d,i)->{
+                if(getPreferences(0).edit().putString(shape?"signal_shape":"animation_style",options[chosen[0]]).commit())render();
+                else{message="Could not save motion preference";updateStatus();}
+            }).setOnDismissListener(d->finishDialog(null)).show();
+    }
+    private String animationStyle(){return TransferMotion.style(getPreferences(0).getString("animation_style","Fluid"));}
     private boolean animationAllowed(){return getPreferences(0).getBoolean("animations",true)&&!animationStyle().equals("Disabled")&&android.animation.ValueAnimator.areAnimatorsEnabled();}
     private void enter(View v){
         cancelNavigationMotion();if(!animationAllowed())return;animatedPage=v;
         String style=animationStyle();ArrayList<android.animation.Animator> tracks=new ArrayList<>();long duration;
         switch(style){
-            case "Glitch":duration=180;tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.TRANSLATION_X,dp(2),-dp(1),dp(.6f),0));tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.ALPHA,.94f,1));break;
-            case "Flicker":duration=210;tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.ALPHA,.86f,.96f,1));break;
-            case "Pulse":duration=260;tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.SCALE_X,.985f,1.002f,1));tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.SCALE_Y,.985f,1.002f,1));tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.ALPHA,.96f,1));break;
-            case "Minimal":duration=90;tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.ALPHA,.985f,1));break;
-            default:duration=220;tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.TRANSLATION_Y,dp(5),dp(.8f),0));tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.ALPHA,.94f,.99f,1));break;
+            case "Snap":duration=180;tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.TRANSLATION_X,dp(8),0));tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.ALPHA,.84f,1));break;
+            case "Fade":duration=220;tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.ALPHA,.68f,1));break;
+            case "Settle":duration=280;tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.SCALE_X,.98f,1));tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.SCALE_Y,.98f,1));tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.ALPHA,.86f,1));break;
+            case "Minimal":duration=110;tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.ALPHA,.9f,1));break;
+            default:duration=240;tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.TRANSLATION_Y,dp(12),0));tracks.add(android.animation.ObjectAnimator.ofFloat(v,View.ALPHA,.74f,1));break;
         }
         android.animation.AnimatorSet set=new android.animation.AnimatorSet();
-        navigationAnimation=set;set.playTogether(tracks);set.setDuration(duration);
+        navigationAnimation=set;set.playTogether(tracks);set.setDuration(duration);set.setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f));
         set.addListener(new android.animation.AnimatorListenerAdapter(){
             @Override public void onAnimationEnd(android.animation.Animator animation){
                 if(navigationAnimation==set){navigationAnimation=null;animatedPage=null;}
             }
         });set.start();
     }
-    private View iconAction(String icon,String label,Runnable action){FrameLayout v=new FrameLayout(this);v.setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48)));v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(Color.TRANSPARENT,8,false),null));UiGlyph glyph=new UiGlyph(this,icon,icon.equals("star-filled")?accent:muted);v.addView(glyph,new FrameLayout.LayoutParams(dp(22),dp(22),17));v.setContentDescription(label);v.setTooltipText(label);v.setFocusable(true);v.setClickable(!busy);v.setOnClickListener(w->{if(!busy)action.run();});return v;}
+    private View iconAction(String icon,String label,Runnable action){FrameLayout v=new FrameLayout(this);v.setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48)));v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(Color.TRANSPARENT,8,false),null));UiGlyph glyph=new UiGlyph(this,icon,icon.equals("star-filled")?accent:muted);v.addView(glyph,new FrameLayout.LayoutParams(dp(22),dp(22),17));v.setContentDescription(L(label));v.setTooltipText(L(label));v.setFocusable(true);v.setOnClickListener(w->{if(!busy)action.run();});v.setEnabled(!busy);return v;}
 
-    private View tile(String title,String icon,Runnable action){LinearLayout tile=stack();tile.setGravity(17);tile.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(panel,10,true),null));tile.addView(new UiGlyph(this,icon,fg),new LinearLayout.LayoutParams(dp(20),dp(20)));TextView label=text(title,11,fg,true);label.setGravity(17);add(tile,label,6);tile.setContentDescription(title);tile.setClickable(!busy);tile.setFocusable(true);tile.setOnClickListener(v->{if(!busy)action.run();});return tile;}
+    private boolean cachedSendEmpty=true;
+    private View tile(String title,String icon,Runnable action){LinearLayout tile=stack();tile.setGravity(17);boolean primary=title.equals("Files")&&selected.isEmpty()&&!busy;tile.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),primary?accentFill(10):shape(panel,10,true),null));tile.addView(new UiGlyph(this,icon,primary?accentInk:fg),new LinearLayout.LayoutParams(dp(20),dp(20)));tile.setMinimumHeight(dp(62));tile.setPadding(dp(4),dp(6),dp(4),dp(6));TextView label=text(title,13,primary?accentInk:fg,true);label.setGravity(17);add(tile,label,6);tile.setContentDescription(L(title));tile.setFocusable(true);tile.setOnClickListener(v->{if(!busy)action.run();});tile.setEnabled(!busy);return tile;}
     private void sendPage(){
-        LinearLayout[] rows=busy?null:cachedSendChoices;
+        LinearLayout[] rows=busy||cachedSendEmpty!=selected.isEmpty()?null:cachedSendChoices;
         if(rows==null){
             rows=new LinearLayout[2];
             String[] names={"Files","Media","Paste","Text","Folder","Apps"},icons={"file","image","paste","text","folder","apps"};
             Runnable[] actions={()->pick("*/*"),this::pickMedia,this::pasteSelection,this::addText,this::pickFolder,this::showApps};
             for(int row=0;row<2;row++){
                 LinearLayout choices=new LinearLayout(this);rows[row]=choices;
-                for(int j=0;j<3;j++){int i=row*3+j;View t=tile(names[i],icons[i],actions[i]);LinearLayout.LayoutParams q=new LinearLayout.LayoutParams(0,dp(62),1);if(j<2)q.rightMargin=dp(8);choices.addView(t,q);}
+                for(int j=0;j<3;j++){int i=row*3+j;View t=tile(names[i],icons[i],actions[i]);LinearLayout.LayoutParams q=new LinearLayout.LayoutParams(0,-1,1);if(j<2)q.rightMargin=dp(8);choices.addView(t,q);}
             }
-            if(!busy)cachedSendChoices=rows;
+            if(!busy){cachedSendChoices=rows;cachedSendEmpty=selected.isEmpty();}
         }
         for(int row=0;row<rows.length;row++)add(body,rows[row],row==0?1:8);
         if(selected.isEmpty()){
@@ -806,21 +907,26 @@ public final class MainActivity extends Activity {
         });row.addView(remove,new LinearLayout.LayoutParams(dp(48),dp(48)));return row;
     }
     private void receivePage(){
-        LinearLayout c=stack();c.setGravity(android.view.Gravity.CENTER_HORIZONTAL);c.setPadding(dp(16),dp(24),dp(16),dp(24));
-        receiveOrbit=new DiscoveryOrbit(this,accent,line);receiveOrbit.setStyle(animationStyle());receiveOrbit.setShape(signalShape());int heroWidth=Math.min(dp(244),Math.max(dp(160),getResources().getDisplayMetrics().widthPixels-dp(72)));LinearLayout.LayoutParams heroParams=new LinearLayout.LayoutParams(heroWidth,Math.round(heroWidth*.64f));heroParams.gravity=android.view.Gravity.CENTER_HORIZONTAL;c.addView(receiveOrbit,heroParams);
+        body.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        LinearLayout c=stack();c.setGravity(android.view.Gravity.CENTER_HORIZONTAL);c.setPadding(dp(12),dp(12),dp(12),dp(16));
+        receiveOrbit=new DiscoveryOrbit(this,accent,muted,panel,sunken);receiveOrbit.setStyle(animationStyle());receiveOrbit.setShape(signalShape());receiveOrbit.setReady(true);int heroWidth=Math.min(dp(244),Math.max(dp(160),getResources().getDisplayMetrics().widthPixels-dp(72)));LinearLayout.LayoutParams heroParams=new LinearLayout.LayoutParams(heroWidth,Math.round(heroWidth*.64f));heroParams.gravity=android.view.Gravity.CENTER_HORIZONTAL;c.addView(receiveOrbit,heroParams);
         TextView who=text(deviceName(),28,fg,true);who.setMaxLines(2);who.setEllipsize(android.text.TextUtils.TruncateAt.END);who.setTypeface(displayFont,Typeface.BOLD);who.setGravity(17);add(c,who,16);
         receiveState=text("",14,fg,true);receiveState.setGravity(17);add(c,receiveState,10);
         receiveHint=text("",13,muted,false);receiveHint.setGravity(17);add(c,receiveHint,10);
-        add(c,button("Receive via QR · one batch",false,()->showOwnQr(true)),20);add(body,c,16);updateReceiveState();
+        add(c,button("Receive via QR · one batch",false,()->showOwnQr(true)),20);add(body,c,0);updateReceiveState();
     }
     private void updateReceiveState(){
         if(receiveState==null||receiveHint==null)return;
         String state=busy&&transferRunning?(receivingTransfer?"Receiving files":"Sending files"):busy?"Preparing":!visible?"Hidden from nearby devices":presenceReady?"Ready to receive":"Waiting for local network";
-        String hint=!visible?"Enable visibility in Settings to receive.":presenceReady?"Choose this device on the sender. Incoming files follow your approval settings.":"Check Wi-Fi or use connection diagnostics in Settings.";
-        if(!state.contentEquals(receiveState.getText()))receiveState.setText(state);
-        if(!hint.contentEquals(receiveHint.getText()))receiveHint.setText(hint);
+        String hint=busy?"See transfer status below.":!visible?"Enable visibility in Settings to receive.":presenceReady?"Choose this device on the sender.":"Check Wi-Fi or use connection diagnostics in Settings.";
+        if(!L(state).contentEquals(receiveState.getText()))receiveState.setText(L(state));
+        if(!L(hint).contentEquals(receiveHint.getText()))receiveHint.setText(L(hint));
         receiveState.setTextColor(visible&&presenceReady?fg:muted);
-        if(receiveOrbit!=null)receiveOrbit.setMotionAllowed(visible&&animationAllowed());
+        if(receiveOrbit!=null){
+            boolean active=busy&&transferRunning;
+            receiveOrbit.setMeasured(active,active?receivingTransfer:true,active?measuredSignal:-1);
+            receiveOrbit.setMotionAllowed(animationAllowed()&&(active||visible&&presenceReady&&!busy));
+        }
     }
     private final ExecutorService previews=Executors.newSingleThreadExecutor();
     private void activityPage(){historyPage();}
@@ -864,7 +970,7 @@ public final class MainActivity extends Activity {
             String[] folders={"Download/SendNear/","Pictures/SendNear/","Movies/SendNear/"};
             final int[] picked={-1};new NearPanel().setTitle("Received folders").setItems(new String[]{"Downloads","Pictures","Videos"},(d,i)->picked[0]=i).setNegativeButton("Cancel",null).setOnDismissListener(d->finishDialog(()->{if(picked[0]>=0)openHistoryFolder(folders[picked[0]]);})).show();
         });
-        Button clear=button("Delete history",false,()->new NearPanel().setTitle("Clear received history?").setMessage("This removes history records only. Your saved files will remain.").setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,i)->{try{sharedInbox.clearHistory();historyRows.clear();render();}catch(IOException e){message=e.getMessage();render();}}).show());
+        Button clear=button("Clear history",false,()->new NearPanel().setTitle("Clear received history?").setMessage("This removes history records only. Your saved files will remain.").setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,i)->{try{sharedInbox.clearHistory();historyRows.clear();render();}catch(IOException e){message=e.getMessage();render();}}).show());
         folder.setEnabled(!busy||transferRunning);
         clear.setEnabled(!entries.isEmpty()&&!busy);
         actions.addView(folder,new LinearLayout.LayoutParams(0,-2,1));LinearLayout.LayoutParams gap=new LinearLayout.LayoutParams(0,-2,1);gap.leftMargin=dp(8);actions.addView(clear,gap);add(body,actions,12);
@@ -882,7 +988,7 @@ public final class MainActivity extends Activity {
                 previews.execute(()->{try{if(destroyed||generation!=renderGeneration)return;android.graphics.Bitmap bitmap=thumbnailCache.get(cacheKey);if(bitmap==null)bitmap=sharedInbox.thumbnail(row);if(bitmap!=null){thumbnailCache.put(cacheKey,bitmap);final android.graphics.Bitmap decoded=bitmap;runOnUiThread(()->{if(!destroyed&&generation==renderGeneration&&image.isAttachedToWindow()){image.setImageBitmap(decoded);image.setVisibility(View.VISIBLE);glyph.setVisibility(View.GONE);}});}}catch(Exception ignored){}});
             }
             LinearLayout labels=stack();item.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
-            TextView filename=text(name,15,fg,true);filename.setMaxLines(1);filename.setEllipsize(android.text.TextUtils.TruncateAt.END);add(labels,filename,0);
+            TextView filename=text(name,15,fg,true);filename.setMaxLines(2);filename.setEllipsize(android.text.TextUtils.TruncateAt.END);add(labels,filename,0);
             TextView meta=text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(new java.util.Date(row.optLong("date")))+"  \u00b7  "+android.text.format.Formatter.formatFileSize(this,row.optLong("bytes")),12,muted,false);meta.setMaxLines(2);add(labels,meta,4);
             item.addView(iconAction("more","Actions for "+name,()->historyMenu(row)));add(body,item,2);
         }
@@ -896,14 +1002,23 @@ public final class MainActivity extends Activity {
         if(entries.size()>historyLimit)add(body,button("Show more received files",false,()->{historyLimit=Math.min(entries.size(),historyLimit+20);body.removeAllViews();drawHistory(historyRows,historyPending);}),8);
         if(n==0&&old==0)add(body,text(historyLoading?"Loading received files…":"No received files yet.",15,muted,false),20);
     }
-    private void settingsPage(){section("APPEARANCE");LinearLayout themeRow=box();add(themeRow,settingRow("Theme",new String[]{"System","Light","Dark"}[Math.max(0,Math.min(2,getPreferences(0).getInt("theme_mode",0)))],()->{new NearPanel().setTitle("Appearance").setSingleChoiceItems(new String[]{"System","Light","Dark"},getPreferences(0).getInt("theme_mode",0),(dialog,which)->{getPreferences(0).edit().putInt("theme_mode",which).apply();dialog.dismiss();recreate();}).setNegativeButton("Cancel",null).show();}),0);add(body,themeRow,8);Switch animations=new Switch(this);tintSwitch(animations);animations.setText(L("Discovery animations"));animations.setTextColor(fg);animations.setChecked(getPreferences(0).getBoolean("animations",true));animations.setOnCheckedChangeListener((v,on)->getPreferences(0).edit().putBoolean("animations",on).apply());add(themeRow,animations,12);String[] styles={"Smooth","Glitch","Flicker","Pulse","Minimal","Disabled"};add(themeRow,settingRow("Animation style",animationStyle(),()->new NearPanel().setTitle("Animation style").setSingleChoiceItems(styles,Arrays.asList(styles).indexOf(animationStyle()),(d,i)->{getPreferences(0).edit().putString("animation_style",styles[i]).apply();d.dismiss();render();}).setNegativeButton("Cancel",null).show()),4);add(themeRow,settingRow("Signal shape",signalShape(),this::chooseSignalShape),4);
+    private void settingsPage(){section("APPEARANCE");LinearLayout themeRow=box();add(themeRow,settingRow("Theme",new String[]{"System","Light","Dark"}[Math.max(0,Math.min(2,getPreferences(0).getInt("theme_mode",0)))],()->{new NearPanel().setTitle("Appearance").setSingleChoiceItems(new String[]{"System","Light","Dark"},getPreferences(0).getInt("theme_mode",0),(dialog,which)->{getPreferences(0).edit().putInt("theme_mode",which).apply();dialog.dismiss();recreate();}).setNegativeButton("Cancel",null).show();}),0);add(body,themeRow,8);
         Switch black=new Switch(this);tintSwitch(black);black.setText(L("Pure black in dark mode"));black.setTextColor(fg);black.setChecked(getPreferences(0).getBoolean("oled",false));black.setOnCheckedChangeListener((v,on)->{getPreferences(0).edit().putBoolean("oled",on).commit();recreate();});add(themeRow,black,10);
         String[] palettes={"Ember","Ocean","Forest","Slate","Custom"};add(themeRow,settingRow("Accent",getPreferences(0).getString("accent","Slate"),()->new NearPanel().setTitle("Accent color").setSingleChoiceItems(palettes,java.util.Arrays.asList(palettes).indexOf(getPreferences(0).getString("accent","Slate")),(d,i)->{getPreferences(0).edit().putString("accent",palettes[i]).commit();d.dismiss();recreate();}).setNegativeButton("Cancel",null).show()),8);
         add(themeRow,settingRow("Custom color",String.format(java.util.Locale.ROOT,"#%06X",getPreferences(0).getInt("custom_accent",0xc0451d)),this::chooseCustomAccent),0);
         Switch gradient=new Switch(this);tintSwitch(gradient);gradient.setText("Subtle gradient accents");gradient.setTextColor(fg);gradient.setChecked(gradientAccent());gradient.setOnCheckedChangeListener((v,on)->{getPreferences(0).edit().putBoolean("gradient_accent",on).apply();render();});add(themeRow,gradient,8);
-        TextView sample=text("Accent preview",14,accentInk,true);sample.setGravity(17);sample.setPadding(dp(12),dp(12),dp(12),dp(12));sample.setBackground(accentFill(8));add(themeRow,sample,8);
+        LinearLayout sample=new LinearLayout(this);sample.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        View swatch=new View(this);swatch.setBackground(accentFill(6));sample.addView(swatch,new LinearLayout.LayoutParams(dp(56),dp(24)));
+        TextView hex=text(String.format(java.util.Locale.ROOT,"#%06X",accent&0xffffff),13,fg,false);
+        hex.setPadding(dp(10),0,0,0);hex.setContentDescription(L("Accent preview")+", "+hex.getText());sample.addView(hex);add(themeRow,sample,8);
         add(themeRow,settingRow("Language",getPreferences(0).getString("language","en").equals("fr")?"Français":"English",()->new NearPanel().setTitle("Language").setSingleChoiceItems(new String[]{"English","Français"},getPreferences(0).getString("language","en").equals("fr")?1:0,(d,i)->{getPreferences(0).edit().putString("language",i==1?"fr":"en").commit();d.dismiss();recreate();}).setNegativeButton("Cancel",null).show()),8);
-        feedbackSettings();receiveSettings();section("THIS DEVICE");LinearLayout c=box();Switch visibility=new Switch(this);tintSwitch(visibility);visibility.setText(L("Visible to nearby devices"));visibility.setTextColor(fg);visibility.setChecked(visible);visibility.setEnabled(!busy);visibility.setOnCheckedChangeListener((v,on)->{visible=on;getPreferences(0).edit().putBoolean("visible",on).apply();if(on)refreshIdentity();else{stopVisibility();message="Hidden from nearby devices";render();}});add(c,visibility,0);add(c,deviceCard(deviceName(),"This phone",true,null),8);add(c,button("Rename device",false,this::renameDevice),8);add(c,button(showIdentityDetails?"Hide security details":"Security details",false,()->{showIdentityDetails=!showIdentityDetails;render();}),8);if(showIdentityDetails){c.addView(identityMosaic(fingerprint));add(c,text(fingerprint.isEmpty()?"Preparing identity…":fingerprint,12,muted,false),6);}add(body,c,8);section("TRUSTED DEVICE");
+        section("Motion");LinearLayout motion=box();
+        Switch animations=new Switch(this);tintSwitch(animations);animations.setText(L("Interface animations"));animations.setTextColor(fg);
+        animations.setChecked(getPreferences(0).getBoolean("animations",true));
+        animations.setOnCheckedChangeListener((v,on)->getPreferences(0).edit().putBoolean("animations",on).apply());
+        add(motion,animations,0);add(motion,settingRow("Animation style",animationStyle(),()->chooseMotion(false)),0);
+        add(motion,settingRow("Signal shape",signalShape(),()->chooseMotion(true)),0);add(body,motion,8);
+        feedbackSettings();receiveSettings();section("THIS DEVICE");LinearLayout c=box();Switch visibility=new Switch(this);tintSwitch(visibility);visibility.setText(L("Visible to nearby devices"));visibility.setTextColor(fg);visibility.setChecked(visible);visibility.setEnabled(!busy);visibility.setOnCheckedChangeListener((v,on)->{visible=on;getPreferences(0).edit().putBoolean("visible",on).apply();if(on)refreshIdentity();else{stopVisibility();message="Hidden from nearby devices";render();}});add(c,visibility,0);add(c,deviceCard(deviceName(),"This phone",true,false,null),8);add(c,button("Rename device",false,this::renameDevice),8);add(c,button(showIdentityDetails?"Hide security details":"Security details",false,()->{showIdentityDetails=!showIdentityDetails;render();}),8);if(showIdentityDetails){c.addView(identityMosaic(fingerprint));add(c,text(fingerprint.isEmpty()?"Preparing identity…":fingerprint,12,muted,false),6);}add(body,c,8);section("TRUSTED DEVICE");
         LinearLayout p=box();add(p,text(peer.isEmpty()?"No saved device":showIdentityDetails?peer:"One saved device",14,fg,true),0);add(p,button("Pair with a QR code",false,this::pairSheet),8);if(!verifiedPeers.isEmpty()&&!peer.equals(verifiedPeers.keySet().iterator().next()))add(p,button("Trust QR-connected device",false,this::trustConnected),8);add(p,button("Trust a verified device card",false,this::pairDialog),8);
         Switch auto=new Switch(this);tintSwitch(auto);auto.setText("Send on selecting trusted recipient");auto.setTextColor(fg);auto.setEnabled(!peer.isEmpty());auto.setChecked(getPreferences(0).getBoolean("automatic_send",false));auto.setOnCheckedChangeListener((v,on)->getPreferences(0).edit().putBoolean("automatic_send",on).commit());add(p,auto,8);if(!peer.isEmpty())add(p,button("Forget device",false,()->new NearPanel().setMessage("Remove this trusted device?").setNegativeButton("Cancel",null).setPositiveButton("Forget",(a,b)->perform(()->{request(obj("forget"));peer="";getPreferences(0).edit().remove("quick_peer").remove("automatic_send").commit();return "Device forgotten";})).show()),8);add(body,p,8);
         section("SYSTEM INTEGRATION");add(body,text("SendNear is available in the Android share sheet. Shared files are added to your selection, never sent automatically.",13,muted,false),8);section("ABOUT");add(body,button("Privacy and security",false,()->new NearPanel().setTitle("Privacy and security").setMessage("SendNear discovers devices on the attached local network. Files are encrypted in transit and verified before publication. Favorites do not grant trust. Quick receive is restricted to an explicitly verified certificate. No cloud account is required.").setPositiveButton("Done",null).show()),8);add(body,text("SendNear • Internal beta\nEncrypted transfers with explicit approval.\nUp to 32 files and 64 GiB per batch, subject to free storage. Keep both apps open.",13,muted,false),8);
@@ -947,12 +1062,13 @@ public final class MainActivity extends Activity {
             LinearLayout inner=stack();if(messageText.length()>0)add(inner,text(messageText.toString(),14,fg,false),8);
             if(content!=null){styleInputs(content);add(inner,content,8);}
             if(items!=null)for(int k=0;k<items.length;k++){final int index=k;Button row=button((checked==k?"\u2713  ":"")+items[k],false,()->{if(itemAction!=null)itemAction.onClick(d,index);d.dismiss();});row.setEnabled(true);add(inner,row,6);}
-            scroll.addView(inner);LinearLayout.LayoutParams scrollParams=new LinearLayout.LayoutParams(-1,-2);add(card,scroll,8);
+            scroll.addView(inner);
+            LinearLayout.LayoutParams scrollParams=new LinearLayout.LayoutParams(-1,-2,1);
+            scrollParams.topMargin=dp(8);card.addView(scroll,scrollParams);
             if(labels.size()>0){LinearLayout actions=new LinearLayout(MainActivity.this);actions.setGravity(android.view.Gravity.END);for(int j=0;j<labels.size();j++){final int index=j;Button b=button(labels.get(j),ids.get(j)==-1,()->{if(ids.get(index)==-1&&positiveValidation!=null&&!positiveValidation.getAsBoolean())return;try{if(callbacks.get(index)!=null)callbacks.get(index).onClick(d,ids.get(index));}finally{d.dismiss();}});b.setEnabled(true);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);if(j>0)lp.leftMargin=dp(8);actions.addView(b,lp);}add(card,actions,16);}
             d.setContentView(card);d.setCanceledOnTouchOutside(true);offerDialog=true;d.setOnDismissListener(x->{if(dismiss!=null)dismiss.onDismiss(x);else finishDialog(null);});
             android.view.Window w=d.getWindow();if(w!=null){w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));w.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setDimAmount(.55f);}
             d.show();if(w!=null){w.setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-dp(32),dp(420)),-2);w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);}
-            int max=getResources().getDisplayMetrics().heightPixels*55/100;scroll.post(()->{if(scroll.getHeight()>max){scrollParams.height=max;scroll.setLayoutParams(scrollParams);}});
             return d;
         }
     }
@@ -961,6 +1077,7 @@ public final class MainActivity extends Activity {
         if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++)styleInputs(group.getChildAt(i));}
     }
     private void tintSwitch(Switch toggle){
+        toggle.setMinHeight(dp(48));toggle.setTypeface(bodyFont);toggle.setTextSize(14);
         toggle.setThumbTintList(new android.content.res.ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{accent,muted}));
         toggle.setTrackTintList(new android.content.res.ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{accentSoft,sunken}));
     }
@@ -1021,7 +1138,7 @@ public final class MainActivity extends Activity {
             qrTile.addView(qr,new FrameLayout.LayoutParams(-1,-1));
             LinearLayout.LayoutParams tileSize=new LinearLayout.LayoutParams(-1,dp(276));tileSize.topMargin=dp(14);content.addView(qrTile,tileSize);
             LinearLayout stateRow=new LinearLayout(this);stateRow.setGravity(17);
-            DiscoveryOrbit loading=new DiscoveryOrbit(this,accent,line);loading.setStyle(animationStyle());loading.setShape(signalShape());loading.setMotionAllowed(animationAllowed());stateRow.addView(loading,new LinearLayout.LayoutParams(dp(42),dp(24)));
+            DiscoveryOrbit loading=new DiscoveryOrbit(this,accent,muted,panel,sunken);loading.setStyle(animationStyle());loading.setShape(signalShape());loading.setMotionAllowed(animationAllowed());stateRow.addView(loading,new LinearLayout.LayoutParams(dp(42),dp(24)));
             TextView state=text("Waiting for scan",14,fg,true);LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-2,-2);sp.leftMargin=dp(8);stateRow.addView(state,sp);add(content,stateRow,12);
             TextView hint=text("Code expires in 2:00. Transfers require approval.",12,muted,false);hint.setGravity(17);add(content,hint,5);
             final boolean[] stopped={false};final long deadline=android.os.SystemClock.elapsedRealtime()+120000L;
