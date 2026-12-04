@@ -8,7 +8,7 @@ use std::{
 };
 use tokio::{
     fs::{File, OpenOptions},
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
 const BLOCK: usize = 256 * 1024;
@@ -205,9 +205,47 @@ pub(super) async fn receive_report_verified<R: AsyncRead + Unpin>(
     receive_buffered(stream,path,size,expected,report,finalization,transfer_block(size)).await
 }
 
+// Create synchronously before arming ownership cleanup. A cancelled async open
+// could otherwise create a file after its caller's cleanup guard has run.
+pub(super) fn create_receive_file(path: &Path) -> Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Deny concurrent writers while allowing cancellation cleanup.
+        options.share_mode(1 | 4);
+    }
+    Ok(File::from_std(options.open(path)?))
+}
+
+pub(super) async fn receive_open_verified<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    file: File,
+    size: u64,
+    expected: Digest,
+    report: impl FnMut(u64) + Send,
+    finalization: impl FnMut(ReceivePhase) + Send,
+) -> Result<Digest> {
+    receive_open_buffered(stream,file,size,expected,report,finalization,transfer_block(size)).await
+}
+
 async fn receive_buffered<R: AsyncRead + Unpin>(
     stream: &mut R,
     path: &Path,
+    size: u64,
+    expected: Digest,
+    report: impl FnMut(u64) + Send,
+    finalization: impl FnMut(ReceivePhase) + Send,
+    capacity: usize,
+) -> Result<Digest> {
+    let file = create_receive_file(path)?;
+    receive_open_buffered(stream,file,size,expected,report,finalization,capacity).await
+}
+
+async fn receive_open_buffered<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    mut file: File,
     size: u64,
     expected: Digest,
     mut report: impl FnMut(u64) + Send,
@@ -215,7 +253,6 @@ async fn receive_buffered<R: AsyncRead + Unpin>(
     capacity: usize,
 ) -> Result<Digest> {
     debug_assert!((1..=4*BLOCK).contains(&capacity));
-    let mut file = new_file(path).await?;
     let mut block = vec![0; capacity];
     let mut next = vec![0; capacity];
     let mut h = blake3::Hasher::new();
@@ -245,13 +282,13 @@ async fn receive_buffered<R: AsyncRead + Unpin>(
     finalization(ReceivePhase::Syncing);
     file.flush().await?;
     file.sync_all().await?;
-    drop(file);
+    // Verify the exact object written, not a second pathname resolution.
     finalization(ReceivePhase::Verifying(size));
-    let mut saved = File::open(path).await?;
-    if saved.metadata().await?.len() != size {
+    file.seek(std::io::SeekFrom::Start(0)).await?;
+    if file.metadata().await?.len() != size {
         return Err("file length mismatch".into());
     }
-    let actual = hash_exact_report(&mut saved, size, |n| {
+    let actual = hash_exact_report(&mut file, size, |n| {
         finalization(ReceivePhase::VerifiedBytes(n))
     }).await?;
     verify(expected, actual)?;
@@ -503,6 +540,40 @@ mod exact_hash_tests {
             assert_eq!(tokio::fs::read(&src).await.unwrap(), tokio::fs::read(&dst).await.unwrap());
         }
         tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn exclusive_receive_creation_preserves_existing_file() {
+        let dir=std::env::temp_dir().join(format!("sendnear-exclusive-{}",super::super::app_session::nonce().unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let target=dir.join("stage");
+        std::fs::write(&target,b"existing").unwrap();
+        assert!(create_receive_file(&target).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(),b"existing");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn readback_uses_original_open_file_after_path_change() {
+        let dir=std::env::temp_dir().join(format!("sendnear-readback-{}",super::super::app_session::nonce().unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let target=dir.join("stage");let moved=dir.join("original");
+        let file=create_receive_file(&target).unwrap();
+        let expected=*blake3::hash(b"abc").as_bytes();
+        let mut input=&b"abc"[..];
+        let mut swapped=false;
+        let actual=receive_open_verified(&mut input,file,3,expected,|_|{},|phase|{
+            if matches!(phase,ReceivePhase::Verifying(_)) {
+                std::fs::rename(&target,&moved).unwrap();
+                std::fs::write(&target,b"bad").unwrap();
+                swapped=true;
+            }
+        }).await.unwrap();
+        assert!(swapped);
+        assert_eq!(actual,expected);
+        assert_eq!(std::fs::read(&moved).unwrap(),b"abc");
+        assert_eq!(std::fs::read(&target).unwrap(),b"bad");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

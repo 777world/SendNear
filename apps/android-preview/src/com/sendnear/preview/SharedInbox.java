@@ -22,9 +22,7 @@ public final class SharedInbox {
     private void report(String phase,long current,long total){if(progress!=null)progress.update(phase,Math.min(total,current),total);}
     private byte[] verifySaved(InputStream in,long size)throws Exception{
         if(in==null)throw new IOException("Cannot read saved file");
-        try(InputStream stream=in){MessageDigest hash=MessageDigest.getInstance("SHA-256");byte[] b=new byte[1024*1024];int n;long done=0;
-            while((n=stream.read(b))!=-1){hash.update(b,0,n);done+=n;report("Verifying saved file",done,size);}
-            if(done!=size)throw new IOException("Saved file length mismatch");return hash.digest();}
+        try(InputStream stream=in){return ExactPublication.copy(stream,null,size,(done,total)->report("Verifying saved file",done,total));}
     }
     public SharedInbox(Context context, File root) {
         this.context=context.getApplicationContext();resolver=context.getContentResolver();
@@ -56,9 +54,9 @@ public final class SharedInbox {
     private String relativeParent(String key){int first=key.indexOf('/'),last=key.lastIndexOf('/');return last>first?key.substring(first+1,last+1):"";}
     java.util.ArrayList<File> pendingFiles(){java.util.ArrayList<File> result=new java.util.ArrayList<>();collect(inbox,result,0);return result;}
     private void collect(File dir,java.util.ArrayList<File> files,int depth){if(depth>17||files.size()>=100)return;File[] children=dir.listFiles();if(children==null)return;for(File child:children){if(files.size()>=100)break;try{if(child.isDirectory()){if(child.getCanonicalFile().equals(child.getAbsoluteFile()))collect(child,files,depth+1);}else{key(child);files.add(child);}}catch(Exception ignored){}}}
-    private static byte[] digest(InputStream in)throws Exception {
+    private static byte[] digest(InputStream in,long size)throws Exception {
         if(in==null)throw new IOException("Cannot read saved file");
-        try(InputStream stream=in){MessageDigest hash=MessageDigest.getInstance("SHA-256");byte[] b=new byte[256*1024];int n;while((n=stream.read(b))!=-1)hash.update(b,0,n);return hash.digest();}
+        try(InputStream stream=in){return ExactPublication.copy(stream,null,size,null);}
     }
     public JSONObject record(File f) {
         try {
@@ -74,7 +72,7 @@ public final class SharedInbox {
     java.util.ArrayList<JSONObject> history(){
         java.util.ArrayList<JSONObject> rows=new java.util.ArrayList<>();
         for(java.util.Map.Entry<String,?> entry:records.getAll().entrySet()){
-            if(!(entry.getValue() instanceof String))continue;
+            if(entry.getKey().startsWith("publication:")||!(entry.getValue() instanceof String))continue;
             try{JSONObject row=new JSONObject((String)entry.getValue());
                 if(!row.has("name")||!row.has("bytes")||!row.has("uri"))continue;
                 if(!records.getBoolean("hidden:"+entry.getKey(),false)){row.put("historyKey",entry.getKey());rows.add(row);}
@@ -132,21 +130,27 @@ public final class SharedInbox {
         if(uri==null)throw new IOException("Cannot create document in selected folder");
         try(android.database.Cursor cursor=resolver.query(uri,new String[]{android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME},null,null,null)){if(cursor!=null&&cursor.moveToFirst())unique=cursor.getString(0);}
         boolean committed=false;try{
-            long count=0;long size=file.length();MessageDigest expected=MessageDigest.getInstance("SHA-256");try(InputStream in=new FileInputStream(file);OutputStream out=resolver.openOutputStream(uri,"w")){
-                if(out==null)throw new IOException("Cannot open destination");byte[] buffer=new byte[1024*1024];int n;while((n=in.read(buffer))!=-1){out.write(buffer,0,n);expected.update(buffer,0,n);count+=n;report("Saving current file",count,size);}out.flush();
+            long count=file.length();byte[] expected;
+            android.os.ParcelFileDescriptor fd=resolver.openFileDescriptor(uri,"rwt");
+            if(fd==null)throw new IOException("Cannot open destination");
+            try(FileOutputStream out=new android.os.ParcelFileDescriptor.AutoCloseOutputStream(fd);InputStream in=new FileInputStream(file)){
+                expected=ExactPublication.copy(in,out,count,(done,total)->report("Saving current file",done,total));
+                out.flush();report("Finalizing saved file",0,0);out.getFD().sync();
             }
-            if(count!=file.length()||!MessageDigest.isEqual(expected.digest(),verifySaved(resolver.openInputStream(uri),count)))throw new IOException("Saved file verification failed");
+            if(count!=file.length()||!MessageDigest.isEqual(expected,verifySaved(resolver.openInputStream(uri),count)))throw new IOException("Saved file verification failed");
             JSONObject row=new JSONObject().put("uri",uri.toString()).put("folder",tree.toString()).put("saf",true).put("mime",mime(file)).put("name",unique).put("bytes",count).put("date",System.currentTimeMillis());
             if(!records.edit().putString(key,row.toString()).commit())throw new IOException("Cannot save file history");committed=true;try{releaseStaging(file);}catch(IOException cleanup){android.util.Log.w("SendNearPerf","Published; staging cleanup deferred",cleanup);}return row;
         }finally{if(!committed)try{android.provider.DocumentsContract.deleteDocument(resolver,uri);}catch(Exception ignored){}}
     }
     public synchronized JSONObject publish(File file)throws Exception {
         String key=key(file);
+        JSONObject recovered=recoverPublication(file,key);
+        if(recovered!=null)return recovered;
         JSONObject existing=record(file);
         if(existing!=null){
             // Old builds retained private copies. Never delete one solely based on a URI or file size.
             Uri saved=Uri.parse(existing.getString("uri"));
-            if(MessageDigest.isEqual(digest(new FileInputStream(file)),digest(resolver.openInputStream(saved)))){
+            if(MessageDigest.isEqual(digest(new FileInputStream(file),file.length()),digest(resolver.openInputStream(saved),file.length()))){
                 existing.put("name",existing.optString("name",file.getName())).put("bytes",file.length()).put("date",file.lastModified());
                 if(!records.edit().putString(key,existing.toString()).commit())throw new IOException("Cannot save history");
                 releaseStaging(file);return existing;
@@ -164,28 +168,56 @@ public final class SharedInbox {
         ContentValues v=new ContentValues();v.put(MediaStore.MediaColumns.DISPLAY_NAME,file.getName());
         v.put(MediaStore.MediaColumns.MIME_TYPE,type);v.put(MediaStore.MediaColumns.RELATIVE_PATH,folder);v.put(MediaStore.MediaColumns.IS_PENDING,1);
         Uri uri=resolver.insert(collection,v);if(uri==null)throw new IOException("Phone storage refused the new file");
-        boolean complete=false;
+        boolean journaled=false;
         try {
-            MessageDigest expected=MessageDigest.getInstance("SHA-256");
-            long count=0;long size=file.length();
+            byte[] expected;
+            long count=file.length();
             android.os.ParcelFileDescriptor fd=resolver.openFileDescriptor(uri,"w");
             if(fd==null)throw new IOException("Cannot open phone storage");
             try(FileOutputStream out=new android.os.ParcelFileDescriptor.AutoCloseOutputStream(fd);InputStream in=new FileInputStream(file)){
-                byte[] buffer=new byte[1024*1024];int n;
-                while((n=in.read(buffer))!=-1){out.write(buffer,0,n);expected.update(buffer,0,n);count+=n;report("Saving current file",count,size);}
+                expected=ExactPublication.copy(in,out,count,(written,total)->report("Saving current file",written,total));
                 out.flush();report("Finalizing saved file",0,0);out.getFD().sync();
             }
-            if(count!=file.length()||!MessageDigest.isEqual(expected.digest(),verifySaved(resolver.openInputStream(uri),count)))throw new IOException("Saved file verification failed");
-            report("Publishing verified file",0,0);
-            ContentValues done=new ContentValues();done.put(MediaStore.MediaColumns.IS_PENDING,0);
-            if(resolver.update(uri,done,null,null)!=1)throw new IOException("Cannot publish saved file");
+            if(count!=file.length()||!MessageDigest.isEqual(expected,verifySaved(resolver.openInputStream(uri),count)))throw new IOException("Saved file verification failed");
             JSONObject row=new JSONObject().put("uri",uri.toString()).put("folder",folder).put("mime",type).put("name",file.getName()).put("bytes",count).put("date",System.currentTimeMillis());
             try(android.database.Cursor cursor=resolver.query(uri,new String[]{MediaStore.MediaColumns.DISPLAY_NAME},null,null,null)){
                 if(cursor!=null&&cursor.moveToFirst())row.put("name",cursor.getString(0));
             }
-            if(!records.edit().putString(key,row.toString()).commit())throw new IOException("Cannot save file history");
-            complete=true;try{releaseStaging(file);}catch(IOException cleanup){android.util.Log.w("SendNearPerf","Published; staging cleanup deferred",cleanup);}return row;
-        }finally{if(!complete)try{resolver.delete(uri,null,null);}catch(Exception ignored){}}
+            // Persist the verified URI and digest before making it visible.
+            // A crash after this point retries the same URI, never creates a duplicate.
+            JSONObject journal=new JSONObject(row.toString()).put("sha256",android.util.Base64.encodeToString(expected,android.util.Base64.NO_WRAP));
+            if(!records.edit().putString("publication:"+key,journal.toString()).commit())throw new IOException("Cannot record verified publication");
+            journaled=true;
+            return finishPublication(file,key,row,uri,true);
+        }finally{if(!journaled)try{resolver.delete(uri,null,null);}catch(Exception ignored){}}
+    }
+    private JSONObject recoverPublication(File file,String key)throws Exception{
+        String raw=records.getString("publication:"+key,"");
+        if(raw.isEmpty())return null;
+        JSONObject row=new JSONObject(raw);Uri uri=Uri.parse(row.getString("uri"));long size=row.getLong("bytes");
+        if(!"media".equals(uri.getAuthority())||!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())||file.length()!=size)
+            throw new IOException("Interrupted publication needs review; verified source retained");
+        byte[] expected=android.util.Base64.decode(row.getString("sha256"),android.util.Base64.NO_WRAP);
+        if(expected.length!=32)throw new IOException("Invalid publication recovery record");
+        boolean pending;
+        try(android.database.Cursor c=resolver.query(uri,new String[]{MediaStore.MediaColumns.SIZE,MediaStore.MediaColumns.IS_PENDING,MediaStore.MediaColumns.DISPLAY_NAME},null,null,null)){
+            if(c==null||!c.moveToFirst()||c.getLong(0)!=size)throw new IOException("Interrupted destination unavailable; verified source retained");
+            pending=c.getInt(1)!=0;row.put("name",c.getString(2));
+        }
+        if(!MessageDigest.isEqual(expected,digest(new FileInputStream(file),size))||
+            !MessageDigest.isEqual(expected,verifySaved(resolver.openInputStream(uri),size)))
+            throw new IOException("Interrupted destination changed; verified source retained");
+        row.remove("sha256");return finishPublication(file,key,row,uri,pending);
+    }
+    private JSONObject finishPublication(File file,String key,JSONObject row,Uri uri,boolean pending)throws Exception{
+        report("Publishing verified file",0,0);
+        if(pending){
+            ContentValues done=new ContentValues();done.put(MediaStore.MediaColumns.IS_PENDING,0);
+            if(resolver.update(uri,done,null,null)!=1)throw new IOException("Cannot publish saved file");
+        }
+        if(!records.edit().putString(key,row.toString()).remove("publication:"+key).commit())throw new IOException("Cannot save file history; retry publication");
+        try{releaseStaging(file);}catch(IOException cleanup){android.util.Log.w("SendNearPerf","Published; staging cleanup deferred",cleanup);}
+        return row;
     }
     String publishBatch(JSONObject result)throws Exception {return publishBatch(result,new java.util.ArrayList<JSONObject>());}
     String publishBatch(JSONObject result,java.util.ArrayList<JSONObject> published)throws Exception {return publishBatch(result,published,null);}

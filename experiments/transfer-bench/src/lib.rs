@@ -171,6 +171,7 @@ mod app_session;
 mod control;
 mod discovery;
 mod disk;
+mod owned_stage;
 mod file_peer;
 mod journal;
 mod offer;
