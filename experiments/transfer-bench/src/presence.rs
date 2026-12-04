@@ -3,7 +3,7 @@ use super::Result;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     sync::{
@@ -15,14 +15,60 @@ use std::{
 };
 const KIND: &str = "_sendnear-device._tcp.local.";
 const MAX_CARD: usize = 2048;
+const PER_ADDRESS_CONTROL_LIMIT: usize = 2;
+type AddressCounts = Arc<Mutex<BTreeMap<std::net::IpAddr,usize>>>;
+struct AddressSlot {
+    counts: AddressCounts,
+    ip: std::net::IpAddr,
+}
+impl AddressSlot {
+    fn try_acquire(counts:&AddressCounts,ip:std::net::IpAddr)->Option<Self>{
+        let mut rows=counts.lock().ok()?;
+        let active=rows.entry(ip).or_default();
+        if *active>=PER_ADDRESS_CONTROL_LIMIT{return None;}
+        *active+=1;
+        Some(Self{counts:counts.clone(),ip})
+    }
+}
+impl Drop for AddressSlot {
+    fn drop(&mut self){
+        if let Ok(mut rows)=self.counts.lock()
+            && let Some(active)=rows.get_mut(&self.ip) {
+            *active-=1;
+            if *active==0 {rows.remove(&self.ip);}
+        }
+    }
+}
 const MAGIC: &[u8; 8] = b"SNID0001";
 static ACTIVE: Mutex<Option<Presence>> = Mutex::new(None);
+#[derive(Debug, PartialEq, Eq)]
+struct PresenceConfig {
+    id: String,
+    name: String,
+    addresses: Vec<String>,
+    port: u16,
+}
+impl PresenceConfig {
+    fn new(id: &str, name: &str, mut addresses: Vec<String>) -> Self {
+        addresses.sort_unstable();
+        addresses.dedup();
+        Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            addresses,
+            port: 45843,
+        }
+    }
+}
 struct Presence {
     daemon: ServiceDaemon,
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
-    id: String,
-    name: String,
+    config: PresenceConfig,
+    routes: Vec<String>,
+    browse_events: mdns_sd::Receiver<ServiceEvent>,
+    browse_rows: BTreeMap<String, Value>,
+    browse_names: BTreeMap<String, String>,
 }
 impl Drop for Presence {
     fn drop(&mut self) {
@@ -99,29 +145,29 @@ async fn serve(socket: TcpStream, card: &str, root: &std::path::Path, own: &str)
     })
     .await?
 }
-pub(super) fn start(root: &std::path::Path, id: &str, card: &str, name: &str) -> Result<()> {
+pub(super) fn start(root: &std::path::Path, id: &str, card: &str, name: &str, requested_port: u16) -> Result<()> {
     if !valid_id(id) || !safe_name(name) || card.len() > MAX_CARD {
         return Err("invalid local identity".into());
     }
     let mut active = ACTIVE.lock().map_err(|_| "presence lock failed")?;
-    if active
-        .as_ref()
-        .is_some_and(|p| p.id == id && p.name == name)
-    {
+    if requested_port < 1024 { return Err("Invalid control port".into()); }
+    let mut config = PresenceConfig::new(id, name, super::discovery::local_addresses()?);
+    config.port = requested_port;
+    // A matching name and certificate are not enough after an adapter or Wi-Fi change.
+    if active.as_ref().is_some_and(|p| p.config == config) {
         return Ok(());
     }
     *active = None;
-    let ips = super::discovery::local_addresses()?;
     let mut listeners = Vec::new();
     let mut advertised = Vec::new();
-    let mut port = 45843;
-    for raw in ips {
+    let mut port = config.port;
+    for raw in &config.addresses {
         let ip: Ipv4Addr = raw.parse()?;
         if let Ok(l) = TcpListener::bind((ip, port)) {
             l.set_nonblocking(true)?;
             port = l.local_addr()?.port();
             listeners.push(l);
-            advertised.push(raw);
+            advertised.push(raw.as_str());
         }
     }
     if listeners.is_empty() {
@@ -165,6 +211,8 @@ pub(super) fn start(root: &std::path::Path, id: &str, card: &str, name: &str) ->
         let _ = daemon.shutdown();
         return Err(e.into());
     }
+    let browse_events=daemon.browse(KIND)?;
+    let routes:Vec<String>=advertised.iter().map(|a|a.to_string()).collect();
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let public = card.to_owned();
@@ -175,6 +223,9 @@ pub(super) fn start(root: &std::path::Path, id: &str, card: &str, name: &str) ->
         .build()?;
     let worker = thread::spawn(move || {
         let slots = Arc::new(tokio::sync::Semaphore::new(8));
+        // The global semaphore bounds this map too: acquire it before an
+        // address slot. Dropping or cancelling a task removes its entry.
+        let addresses:AddressCounts=Arc::new(Mutex::new(BTreeMap::new()));
         while !flag.load(Ordering::Acquire) {
             for listener in &listeners {
                 if flag.load(Ordering::Acquire) {
@@ -183,12 +234,14 @@ pub(super) fn start(root: &std::path::Path, id: &str, card: &str, name: &str) ->
                 if let Ok((s, remote)) = listener.accept()
                     && matches!(remote.ip(),std::net::IpAddr::V4(ip) if super::discovery::on_local_subnet(ip))
                     && let Ok(slot) = slots.clone().try_acquire_owned()
+                    && let Some(address_slot)=AddressSlot::try_acquire(&addresses,remote.ip())
                 {
                     let public = public.clone();
                     let root = root.clone();
                     let own = own.clone();
                     runtime.spawn(async move {
                         let _slot = slot;
+                        let _address_slot=address_slot;
                         let _ = serve(s, &public, &root, &own).await;
                     });
                 }
@@ -200,31 +253,56 @@ pub(super) fn start(root: &std::path::Path, id: &str, card: &str, name: &str) ->
         daemon,
         stop,
         worker: Some(worker),
-        id: id.to_owned(),
-        name: name.to_owned(),
+        config,
+        routes,
+        browse_events,
+        browse_rows: BTreeMap::new(),
+        browse_names: BTreeMap::new(),
     });
     Ok(())
+}
+// Only visible devices may introduce their own public presence to discovered peers.
+pub(super) fn introduction(own:&str)->Option<Value>{
+    let active=ACTIVE.lock().ok()?;
+    let p=active.as_ref().filter(|p|p.config.id==own)?;
+    Some(json!({"name":p.config.name,"port":p.config.port,"platform":if cfg!(target_os="android"){"phone"}else{"desktop"}}))
+}
+pub(super) fn qr_routes(own:&str)->Result<(u16,Vec<String>)>{
+    let active=ACTIVE.lock().map_err(|_|"presence lock failed")?;
+    let p=active.as_ref().filter(|p|p.config.id==own).ok_or("Enable nearby visibility before showing a live QR code")?;
+    Ok((p.config.port,p.routes.iter().take(8).cloned().collect()))
 }
 pub(super) fn stop() -> Result<()> {
     let mut active = ACTIVE.lock().map_err(|_| "presence lock failed")?;
     if let Some(p) = active.as_ref() {
-        super::control::clear(&p.id);
+        super::control::clear(&p.config.id);
     }
     *active = None;
     Ok(())
 }
-pub(super) fn browse(own: &str) -> Result<Vec<Value>> {
-    let d = ServiceDaemon::new()?;
-    let result = (|| -> Result<Vec<Value>> {
-        let events = d.browse(KIND)?;
-        let hard_end = Instant::now() + Duration::from_millis(1800);
-        let mut end = hard_end;
-        let mut rows = BTreeMap::new();
-        while Instant::now() < end {
-            let Ok(ev) = events.recv_timeout(end.saturating_duration_since(Instant::now())) else {
-                break;
-            };
-            if let ServiceEvent::ServiceResolved(s) = ev {
+fn bounded_candidates(previous: Option<&Value>, incoming: Vec<SocketAddr>) -> Vec<String> {
+    // All prior addresses were validated on entry to this scan. Keep additional
+    // interfaces seen in subsequent advertisements instead of overwriting them.
+    let mut addresses: BTreeSet<SocketAddr> = incoming.into_iter().collect();
+    if let Some(old) = previous.and_then(|row| row["addresses"].as_array()) {
+        addresses.extend(
+            old.iter()
+                .filter_map(Value::as_str)
+                .filter_map(|s| s.parse::<SocketAddr>().ok()),
+        );
+    }
+    addresses
+        .into_iter()
+        .take(8)
+        .map(|a| a.to_string())
+        .collect()
+}
+fn apply_browse_event(ev:ServiceEvent, own:&str, rows:&mut BTreeMap<String,Value>, names:&mut BTreeMap<String,String>){
+    match ev {
+        ServiceEvent::ServiceRemoved(_,name)=>{
+            if let Some(id)=names.remove(&name.to_ascii_lowercase()){rows.remove(&id);}
+        }
+        ServiceEvent::ServiceResolved(s)=>{
                 let id = s.get_property_val_str("id").unwrap_or("");
                 let name = s.get_property_val_str("name").unwrap_or("");
                 if s.get_property_val_str("v") != Some("1")
@@ -233,14 +311,13 @@ pub(super) fn browse(own: &str) -> Result<Vec<Value>> {
                     || !safe_name(name)
                     || s.get_port() < 1024
                 {
-                    continue;
+                    return;
                 }
-                let addresses: Vec<String> = s
+                let addresses: Vec<SocketAddr> = s
                     .get_addresses_v4()
                     .into_iter()
                     .filter(|ip| super::discovery::on_local_subnet(*ip))
-                    .take(8)
-                    .map(|ip| SocketAddr::from((ip, s.get_port())).to_string())
+                    .map(|ip| SocketAddr::from((ip, s.get_port())))
                     .collect();
                 if !addresses.is_empty() && (rows.len() < 16 || rows.contains_key(id)) {
                     let count = s
@@ -248,7 +325,7 @@ pub(super) fn browse(own: &str) -> Result<Vec<Value>> {
                         .and_then(|v| v.parse::<usize>().ok())
                         .unwrap_or(0);
                     if !(1..=12).contains(&count) {
-                        continue;
+                        return;
                     }
                     let mut public = String::new();
                     for i in 0..count {
@@ -263,27 +340,79 @@ pub(super) fn browse(own: &str) -> Result<Vec<Value>> {
                         public.push_str(part);
                     }
                     if public.len() > MAX_CARD {
-                        continue;
+                        return;
                     }
                     let Some(encoded) = public.strip_prefix("SN1:") else {
-                        continue;
+                        return;
                     };
                     let Ok(der) = super::app_session::unhex(encoded) else {
-                        continue;
+                        return;
                     };
                     if blake3::hash(&der).to_hex().as_str() != id {
-                        continue;
+                        return;
                     }
-                    let is_new = !rows.contains_key(id);
+                    let addresses = bounded_candidates(rows.get(id), addresses);
+                    names.retain(|_,existing|existing!=id);
+                    names.insert(s.get_fullname().to_ascii_lowercase(),id.to_owned());
                     rows.insert(
                         id.to_owned(),
                         json!({"id":id,"name":name,"addresses":addresses,"card":public,"control":s.get_property_val_str("control")==Some("1"),"platform":if s.get_property_val_str("platform")==Some("phone"){"phone"}else{"desktop"}}),
                     );
-                    if is_new {
-                        end = hard_end.min(Instant::now() + Duration::from_millis(300));
-                    }
+                }
+        }
+        _=>{}
+    }
+}
+pub(super) fn browse(own: &str) -> Result<Vec<Value>> {
+    // While advertising, share the same mDNS socket/daemon instead of racing
+    // multiple short-lived browsers for multicast replies. Hidden mode retains
+    // the bounded one-shot path and does not advertise.
+    {
+        let mut active=ACTIVE.lock().map_err(|_|"presence lock failed")?;
+        if let Some(p)=active.as_mut().filter(|p|p.config.id==own){
+            for _ in 0..256 {
+                match p.browse_events.try_recv(){
+                    Ok(event)=>apply_browse_event(event,own,&mut p.browse_rows,&mut p.browse_names),
+                    Err(mdns_sd::TryRecvError::Empty)=>break,
+                    Err(mdns_sd::TryRecvError::Disconnected)=>return Err("Nearby browser disconnected".into()),
                 }
             }
+            let mut result=Vec::new();
+            for row in p.browse_rows.values(){
+                let mut row=row.clone();
+                if let Some(routes)=row["addresses"].as_array_mut(){
+                    routes.retain(|r|r.as_str().is_some_and(|s|endpoint(s).is_ok()));
+                    if !routes.is_empty(){result.push(row);}
+                }
+            }
+            for row in super::control::introduced_devices(own) {
+                let Some(id)=row["id"].as_str() else{continue};
+                let Some(route)=row["addresses"][0].as_str() else{continue};
+                if endpoint(route).is_err(){continue;}
+                if let Some(existing)=result.iter_mut().find(|r|r["id"].as_str()==Some(id)){
+                    // Prioritize the live authenticated source address.
+                    let mut routes=bounded_candidates(Some(existing),vec![route.parse()?]);
+                    routes.retain(|r|r!=route&&endpoint(r).is_ok());
+                    routes.insert(0,route.to_owned());routes.truncate(8);
+                    let mut fresh=row;fresh["addresses"]=json!(routes);*existing=fresh;
+                }else if result.len()<16 {result.push(row);}
+            }
+            return Ok(result);
+        }
+    }
+    let d = ServiceDaemon::new()?;
+    let result = (|| -> Result<Vec<Value>> {
+        let events = d.browse(KIND)?;
+        // Keep a bounded full scan window. Ending immediately after the first
+        // peer can starve other devices that respond later on the same LAN.
+        let end = Instant::now() + Duration::from_millis(1800);
+        let mut rows: BTreeMap<String, Value> = BTreeMap::new();
+        let mut names=BTreeMap::new();
+        while Instant::now() < end {
+            let Ok(ev) = events.recv_timeout(end.saturating_duration_since(Instant::now())) else {
+                break;
+            };
+            apply_browse_event(ev,own,&mut rows,&mut names);
         }
         let _ = d.stop_browse(KIND);
         Ok(rows.into_values().collect())
@@ -331,6 +460,57 @@ pub(super) fn fetch(address: &str, expected: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn presence_rebinds_when_local_interfaces_change() {
+        let a = PresenceConfig::new("id", "PC", vec!["192.168.0.2".into(), "10.0.0.2".into()]);
+        let same = PresenceConfig::new(
+            "id",
+            "PC",
+            vec!["10.0.0.2".into(), "192.168.0.2".into(), "10.0.0.2".into()],
+        );
+        assert_eq!(a, same);
+        assert_ne!(a, PresenceConfig::new("id", "PC", vec!["10.0.0.2".into()]));
+        assert_ne!(
+            a,
+            PresenceConfig::new("id", "PC", vec!["10.0.0.3".into(), "192.168.0.2".into()])
+        );
+        assert_ne!(a, PresenceConfig::new("id", "Renamed", a.addresses.clone()));
+        assert_ne!(a, PresenceConfig::new("new-id", "PC", a.addresses.clone()));
+    }
+    #[test]
+    fn discovery_preserves_distinct_bounded_candidate_addresses() {
+        let previous = json!({"addresses":["192.168.0.10:45843","192.168.0.11:45843"]});
+        let incoming = vec![
+            "192.168.0.11:45843".parse().unwrap(),
+            "192.168.0.12:45843".parse().unwrap(),
+        ];
+        assert_eq!(
+            bounded_candidates(Some(&previous), incoming),
+            vec![
+                "192.168.0.10:45843",
+                "192.168.0.11:45843",
+                "192.168.0.12:45843"
+            ]
+        );
+        let many = (1..=16)
+            .map(|i| format!("192.168.0.{i}:45843").parse().unwrap())
+            .collect();
+        assert_eq!(bounded_candidates(None, many).len(), 8);
+    }
+    #[test]
+    fn control_slots_are_fair_and_released() {
+        let counts:AddressCounts=Arc::new(Mutex::new(BTreeMap::new()));
+        let a="192.168.0.2".parse().unwrap();
+        let b="192.168.0.3".parse().unwrap();
+        let one=AddressSlot::try_acquire(&counts,a).unwrap();
+        let two=AddressSlot::try_acquire(&counts,a).unwrap();
+        assert!(AddressSlot::try_acquire(&counts,a).is_none());
+        let other=AddressSlot::try_acquire(&counts,b).unwrap();
+        drop(one);
+        let replacement=AddressSlot::try_acquire(&counts,a).unwrap();
+        drop(replacement);drop(two);drop(other);
+        assert!(counts.lock().unwrap().is_empty());
+    }
     #[test]
     fn input_bounds() {
         assert!(!safe_name("a\n"));

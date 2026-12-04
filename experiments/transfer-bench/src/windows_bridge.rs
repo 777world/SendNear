@@ -121,6 +121,7 @@ pub unsafe extern "C" fn sendnear_app_request(
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
         let root = std::str::from_utf8(unsafe { std::slice::from_raw_parts(root, root_len) })?;
         let req = std::str::from_utf8(unsafe { std::slice::from_raw_parts(req, req_len) })?;
+        if let Some(reply)=super::app_session::fast_inbox(std::path::Path::new(root),req){return Ok(reply);}
         if BUSY
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
@@ -155,6 +156,10 @@ pub extern "C" fn sendnear_presence_stop() -> i32 {
 
 /// # Safety
 /// out must point to three writable u64 values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sendnear_cancel() -> i32 {
+    if super::progress::cancel(){0}else{1}
+}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sendnear_progress(out: *mut u64) -> i32 {
     if out.is_null() {
