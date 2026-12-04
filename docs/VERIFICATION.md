@@ -37,3 +37,7 @@ Run the commands in [BUILD.md](BUILD.md) and the Source checks workflow. Tests u
 ## Open release gates
 
 End-to-end destination confinement including final publication, crash/retry recovery, direct Android destination streaming, publication acknowledgement, storage and permission failures, broader physical-device and network matrix, accessibility, notification behavior, production signing, installer lifecycle and independent security review. Remote CI must pass for the corresponding revision before merge.
+
+## Native interface and destination hardening
+
+The subsequent internal revision passed 43 native regression tests and strict static analysis. The Windows publication tree and Android exact-length publication tests passed, as did 2,929 deterministic motion geometry samples. Both platform builds completed. Physical Android reception of a synthetic 1 GiB file took 77.73 seconds to verified publication; the sampled payload rate was 20.3 MiB/s. Windows received a separate 1 GiB synthetic file in 19.44 seconds in a PC-local test. Independent SHA-256 matched both. The Android progress card remained visible while navigating during reception. These are not matched benchmark conditions. Reverse transfer and recovery fault injection for this revision remain unverified. No production release is implied.
