@@ -13,16 +13,47 @@ concurrency:
 jobs:
   engine:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.404'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal --component clippy
+      - name: Strict native static analysis
+        run: cargo +1.99.1 clippy --locked --manifest-path experiments/transfer-bench/Cargo.toml --all-targets -- -D warnings
       - name: Run locked Rust engine regression tests
-        run: cargo test --locked --manifest-path experiments/transfer-bench/Cargo.toml
+        run: cargo +1.99.1 test --locked --manifest-path experiments/transfer-bench/Cargo.toml
       - name: Build release engine
-        run: cargo build --release --locked --manifest-path experiments/transfer-bench/Cargo.toml
+        run: cargo +1.99.1 build --release --locked --manifest-path experiments/transfer-bench/Cargo.toml
       - name: Verify nested encrypted file transfers
         run: python scripts/test_nested_batch_qa.py
+      - name: Verify Windows junction rejection
+        run: python scripts/test_receive_junction_qa.py
+      - name: Verify deterministic ETA
+        run: dotnet run --project scripts/eta-windows-test/EtaTest.csproj --configuration Release -- scripts/eta-vectors.csv
+      - name: Verify preference durability and folder privacy
+        run: dotnet run --project scripts/atomic-preferences-test/AtomicTest.csproj --configuration Release
+      - name: Verify Android pure Java policy and ETA
+        shell: pwsh
+        run: |
+          $classes = Join-Path $env:RUNNER_TEMP sendnear-java-policy
+          New-Item -ItemType Directory -Force $classes | Out-Null
+          $src = 'apps/android-preview/src/com/sendnear/preview'
+          $tests = 'apps/android-preview/tests/com/sendnear/preview'
+          javac -d $classes "$src/TransferEstimate.java" "$src/FolderSelectionPolicy.java" "$tests/TransferEstimateTest.java" "$tests/FolderSelectionPolicyTest.java"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          java -cp $classes com.sendnear.preview.TransferEstimateTest scripts/eta-vectors.csv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          java -cp $classes com.sendnear.preview.FolderSelectionPolicyTest
+          exit $LASTEXITCODE
+      - name: Verify locked dependency advisories
+        run: python scripts/audit_locked_dependencies.py
       - name: Check Python tooling syntax
         run: python -m compileall -q scripts
