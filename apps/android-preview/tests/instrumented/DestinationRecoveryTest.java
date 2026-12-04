@@ -42,14 +42,14 @@ public final class DestinationRecoveryTest extends Instrumentation {
                     check(prior.equals(r.getString("name")),"unrelated pending file");count++;
                 }
                 check(count==1,"expected one known pending test row");
-                String summary=DirectReceive.recover(resolver,prefs);
+                String summary=DirectReceive.recover(ctx,prefs);
                 check(!DirectReceive.hasPending(prefs),summary);
                 result.putString("stream","PASS prior interrupted synthetic allocation: "+summary+"\n");finish(-1,result);return;
             }
             if("interrupt".equals(arguments.getString("phase"))){
                 check(!DirectReceive.hasPending(prefs),"Existing pending receives; refusing fault test");
                 for(String name:new String[]{full,shortName}){
-                    DirectReceive receive=new DirectReceive(resolver,prefs,token,3,null);
+                    DirectReceive receive=new DirectReceive(ctx,prefs,token,3,null);
                     int fd=receive.prepare(name,3,HASH);check(fd>=3,"no direct descriptor");
                     try(OutputStream out=new ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.fromFd(fd))){
                         out.write(name.equals(full)?new byte[]{97,98,99}:new byte[]{97});
@@ -63,13 +63,13 @@ public final class DestinationRecoveryTest extends Instrumentation {
             check("recover".equals(arguments.getString("phase")),"invalid phase");
             Uri fullUri=Uri.parse(row(prefs,full).getString("uri")),shortUri=Uri.parse(row(prefs,shortName).getString("uri"));
             check(hidden(resolver,fullUri)&&hidden(resolver,shortUri),"not hidden after process restart");
-            String summary=DirectReceive.recover(resolver,prefs);
+            String summary=DirectReceive.recover(ctx,prefs);
             check(summary.equals("Recovered 1 file(s); discarded 1 incomplete file(s); retained 0 for review."),summary);
             check(!hidden(resolver,fullUri),"not published");check(!DirectReceive.hasPending(prefs),"pending records remain");
             check(row(prefs,full).getString("uri").equals(fullUri.toString()),"URI changed");
             try(InputStream input=resolver.openInputStream(fullUri)){check(input.read()==97&&input.read()==98&&input.read()==99&&input.read()==-1,"bytes changed");}
             try(Cursor c=resolver.query(shortUri,new String[]{MediaStore.MediaColumns.SIZE},null,null,null)){check(c==null||!c.moveToFirst(),"short row retained");}
-            check(DirectReceive.recover(resolver,prefs).startsWith("Recovered 0 file(s)"),"not idempotent");
+            check(DirectReceive.recover(ctx,prefs).startsWith("Recovered 0 file(s)"),"not idempotent");
             result.putString("stream","PASS process death, hidden complete/short rows, same-URI recovery, exact bytes, idempotent retry\n");
             finish(-1,result);
         }catch(Throwable e){result.putString("stream","FAIL "+e+"\n");finish(0,result);}
