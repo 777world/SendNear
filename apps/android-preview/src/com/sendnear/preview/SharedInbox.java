@@ -31,10 +31,10 @@ public final class SharedInbox {
     }
     DirectReceive directReceive(String session,long size,PublicationProgress progress){
         if(Build.VERSION.SDK_INT<29||!records.getString("destination","").isEmpty())return null;
-        return new DirectReceive(resolver,records,session,size,progress);
+        return new DirectReceive(context,records,session,size,progress);
     }
     boolean hasInterruptedDirect(){return DirectReceive.hasPending(records);}
-    String recoverInterruptedDirect()throws Exception{return DirectReceive.recover(resolver,records);}
+    String recoverInterruptedDirect()throws Exception{return DirectReceive.recover(context,records);}
     String destinationLabel(){String value=records.getString("destination","");return value.isEmpty()?"Automatic: Downloads, Pictures and Videos / SendNear":"Custom folder: "+Uri.parse(value).getLastPathSegment();}
     synchronized void setDestination(Uri tree,int flags)throws Exception{
         if(tree==null){if(!records.edit().remove("destination").commit())throw new IOException("Cannot reset destination");return;}

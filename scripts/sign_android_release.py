@@ -2,6 +2,7 @@
 import argparse,hashlib,os,re,subprocess,tempfile
 from pathlib import Path
 from build_android_preview import ROOT,APP,BT,ENV
+from verify_release_artifacts import check_android
 def run(*args):
     return subprocess.check_output([str(x) for x in args],stderr=subprocess.STDOUT,text=True,env=ENV,timeout=120)
 def certificate(apk):
@@ -15,7 +16,10 @@ def main():
     p.add_argument("--expected-signer",required=True,help="Previously recorded release certificate SHA-256")
     p.add_argument("--keystore",required=True,type=Path)
     p.add_argument("--alias",required=True)
+    p.add_argument("--application-id",required=True)
+    p.add_argument("--min-target-sdk",type=int,required=True)
     a=p.parse_args()
+    if a.application_id.endswith(".preview") or a.min_target_sdk<33:raise SystemExit("Production identity and target policy required")
     expected=a.expected_signer.replace(":","").lower()
     if not re.fullmatch(r"[a-f0-9]{64}",expected):raise SystemExit("Invalid expected signer fingerprint")
     key=a.keystore.resolve(strict=True)
@@ -30,7 +34,7 @@ def main():
     dest=folder/"SendNear-ReleaseCandidate.apk"
     if not source.is_file() or dest.exists():raise SystemExit("Unsigned candidate missing or signed output already exists")
     badging=run(BT/"aapt2.exe","dump","badging",source)
-    if "application-debuggable" in badging or "package: name='com.sendnear.preview'" not in badging:
+    if "application-debuggable" in badging or f"package: name='{a.application_id}'" not in badging:
         raise SystemExit("Unexpected manifest or debuggable candidate")
     # apksigner reads passwords from named environment variables, not command arguments.
     with tempfile.TemporaryDirectory(prefix="sign-",dir=folder) as t:
@@ -40,6 +44,9 @@ def main():
                 "--ks-pass","env:SENDNEAR_RELEASE_STORE_PASSWORD","--key-pass","env:SENDNEAR_RELEASE_KEY_PASSWORD",
                 "--out",tmp,source)
             if certificate(tmp)!=expected:raise RuntimeError("Release signer does not match the pinned identity")
+            signed_badging=run(BT/"aapt2.exe","dump","badging",tmp)
+            cert_output=run(BT/"apksigner.bat","verify","--verbose","--print-certs",tmp)
+            check_android(signed_badging,cert_output,a.application_id,expected,a.min_target_sdk)
             run(BT/"zipalign.exe","-c","-P","16","4",tmp)
         except subprocess.CalledProcessError:
             raise RuntimeError("Signing or verification failed; no artifact published") from None

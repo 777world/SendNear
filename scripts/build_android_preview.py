@@ -1,6 +1,7 @@
 """Build an internal APK or a non-debuggable unsigned release candidate."""
 import os
 import argparse
+import re
 import xml.etree.ElementTree as ET
 import hashlib
 import json
@@ -22,7 +23,20 @@ def main():
     global OUT
     parser=argparse.ArgumentParser()
     parser.add_argument("--unsigned-release",action="store_true",help="Separate non-debuggable candidate; never use the internal debug key")
+    parser.add_argument("--application-id")
+    parser.add_argument("--version-name")
+    parser.add_argument("--version-code",type=int)
+    parser.add_argument("--target-sdk",type=int)
     args=parser.parse_args()
+    identity=(args.application_id,args.version_name,args.version_code,args.target_sdk)
+    if any(x is not None for x in identity):
+        if not args.unsigned_release or any(x is None for x in identity):
+            parser.error("Release identity requires --unsigned-release and all four identity options")
+        if (not re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){2,}",args.application_id)
+            or args.application_id.endswith(".preview")
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?",args.version_name)
+            or not 1<=args.version_code<=2100000000 or not 33<=args.target_sdk<=36):
+            parser.error("Invalid release identity/version/target SDK")
     OUT.mkdir(exist_ok=True)
     manifest=APP/"AndroidManifest.xml"
     if args.unsigned_release:
@@ -34,6 +48,18 @@ def main():
         tree.getroot().find("application").set("{"+ns+"}debuggable","false")
         version="{"+ns+"}versionName"
         tree.getroot().set(version,tree.getroot().get(version,"0").removesuffix("-internal")+"-rc")
+        if args.application_id:
+            # Keep Java/JNI namespace stable while assigning a separate app ID.
+            manifest_root=tree.getroot()
+            java_namespace=manifest_root.get("package")
+            for component in manifest_root.find("application"):
+                name=component.get("{"+ns+"}name","")
+                if name.startswith("."):
+                    component.set("{"+ns+"}name",java_namespace+name)
+            manifest_root.set("package",args.application_id)
+            manifest_root.set(version,args.version_name)
+            manifest_root.set("{"+ns+"}versionCode",str(args.version_code))
+            manifest_root.find("uses-sdk").set("{"+ns+"}targetSdkVersion",str(args.target_sdk))
         manifest=OUT/"AndroidManifest.xml"
         tree.write(manifest,encoding="utf-8",xml_declaration=True)
     classes=OUT/"classes"
@@ -72,6 +98,10 @@ def main():
         run(BT/"zipalign.exe","-c","-P","16","4",candidate)
         badging=subprocess.check_output([str(BT/"aapt2.exe"),"dump","badging",str(candidate)],text=True,env=ENV)
         if "application-debuggable" in badging:raise RuntimeError("Release candidate is debuggable")
+        if args.application_id:
+            expected=f"package: name='{args.application_id}' versionCode='{args.version_code}' versionName='{args.version_name}'"
+            if expected not in badging or f"targetSdkVersion:'{args.target_sdk}'" not in badging:
+                raise RuntimeError("Release candidate identity mismatch")
         print("UNSIGNED RELEASE CANDIDATE:",candidate,flush=True)
         return
     key=ROOT/"tooling/sendnear-preview-debug.p12"

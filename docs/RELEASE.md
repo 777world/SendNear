@@ -4,11 +4,19 @@ Development builds and release candidates are separate. Never publish an interna
 
 ## Android
 
-Build both locked native targets, then run `python scripts/build_android_preview.py --unsigned-release`. This creates a non-debuggable, aligned candidate in the ignored build directory without modifying the internal APK or generating a signing key.
+Build both locked native targets. The release build accepts an explicit application ID, version name, version code and target SDK. For the initial sideload candidate, the locally tested provisional configuration is:
 
-The repository owner must choose the permanent application identifier, version policy, distribution channel, and release signing identity. The candidate currently retains the internal package identifier and target SDK. It is not a store-ready package. For Google Play, meet its current target API and app bundle requirements and configure Play App Signing.
+    python scripts/build_android_preview.py --unsigned-release --application-id com.sendnear.app --version-name 0.11.0-rc.1 --version-code 12 --target-sdk 33
 
-For a privately provisioned release keystore outside the repository, record its certificate SHA-256 separately. Supply the keystore and alias to `scripts/sign_android_release.py` with `--expected-signer`. Provide the two password environment variables named in the script via the local signing environment, never a command argument or committed file. The signer must differ from the internal signer. The script checks alignment, certificate identity, signature and manifest; it refuses existing signed output. Do not replace an installed development app with a differently signed candidate without an explicit migration and backup plan.
+This creates a non-debuggable, aligned candidate in the ignored build directory without modifying the internal APK or generating a signing key. The Java and JNI namespaces stay unchanged; Android component names remain fully qualified, and MediaStore ownership is checked against the running application ID. Omitting the identity options produces a legacy preview candidate that cannot pass production signing.
+
+The repository owner must choose the permanent application identifier, version policy, distribution channel, and release signing identity. The provisional application ID is separate from the preview app, so its app-private preferences and trust data will not migrate automatically. This is not a store-ready package; confirm the permanent identity and target policy before distribution. For Google Play, meet its current target API and app bundle requirements and configure Play App Signing.
+
+For a privately provisioned release keystore outside the repository, record its certificate SHA-256 separately. Supply the keystore and alias to `scripts/sign_android_release.py` with `--expected-signer`, `--application-id` and `--min-target-sdk`. Provide the two password environment variables named in the script via the local signing environment, never a command argument or committed file. The signer must differ from the internal signer. The script checks alignment, certificate identity, signature and manifest; it refuses existing signed output. Do not replace an installed development app with a differently signed candidate without an explicit migration and backup plan.
+
+## GitHub release signing environment
+
+The private repository has an `android-release` environment restricted to the `main` branch. Do not expose signing secrets to pull-request jobs. Provision the dedicated release keystore outside the repository, retain an owner-controlled encrypted recovery copy, and configure environment secrets only after validating its public certificate fingerprint. Reserved secret names are `SENDNEAR_RELEASE_KEYSTORE_B64`, `SENDNEAR_RELEASE_STORE_PASSWORD` and `SENDNEAR_RELEASE_KEY_PASSWORD`. The alias and pinned public certificate fingerprint are not private keys. Never upload the internal debug keystore. A reviewed signing workflow is still required; no workflow currently consumes these secrets or publishes automatically.
 
 ## Windows
 
