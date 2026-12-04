@@ -156,6 +156,41 @@ pub extern "system" fn Java_com_sendnear_preview_Engine_requestNative(
         .unwrap_or(std::ptr::null_mut())
 }
 
+// The callback is a local Java object, never selected by a remote JSON field.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_sendnear_preview_Engine_receiveNative(
+    mut env:JNIEnv<'_>,_class:JClass<'_>,root:JString<'_>,request:JString<'_>,destination:jni::objects::JObject<'_>,
+)->jstring{
+    let result=catch_unwind(AssertUnwindSafe(||->Result<String>{
+        let root:String=env.get_string(&root)?.into();
+        let request:String=env.get_string(&request)?.into();
+        if request.len()>32768{return Err("Request too large".into());}
+        let parsed:serde_json::Value=serde_json::from_str(&request)?;
+        if parsed["op"]!="offer_accept"{return Err("Destination requires an approved offer".into());}
+        if RUNNING.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err(){return Err("engine busy".into());}
+        let _busy=Busy;
+        let _scope=super::android_destination::Scope::enter(&env,&destination)?;
+        Ok(super::app_session::request(Path::new(&root),&request))
+    }));
+    let output=match result{
+        Ok(Ok(s))=>s,
+        Ok(Err(e))=>serde_json::json!({"ok":false,"error":e.to_string()}).to_string(),
+        Err(_)=>r#"{"ok":false,"error":"native failure"}"#.into(),
+    };
+    env.new_string(output).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_sendnear_preview_Engine_verifyDestinationNative(
+    mut env:JNIEnv<'_>,_class:JClass<'_>,fd:jni::sys::jint,size:jni::sys::jlong,hash:JString<'_>,
+)->jni::sys::jboolean{
+    match catch_unwind(AssertUnwindSafe(||->Result<bool>{
+        let hash:String=env.get_string(&hash)?.into();
+        super::android_destination::verify_descriptor(fd,u64::try_from(size)?,&hash)
+    })){
+        Ok(Ok(true))=>jni::sys::JNI_TRUE,_=>jni::sys::JNI_FALSE,
+    }
+}
+
 // Independent from the transfer guard: hiding discovery must not wait for a transfer.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_sendnear_preview_Engine_stopPresence(
