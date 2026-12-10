@@ -1,0 +1,34 @@
+SendNear
+Copyright © 2026 Acevisuals Dev Co.
+
+Original SendNear project source code is licensed under GNU GPL version 3 only
+(SPDX: GPL-3.0-only). See LICENSE. Third-party components retain their own
+licenses and attribution. The GPL does not grant trademark rights; see
+TRADEMARKS.md.
+
+THIRD-PARTY COMPONENTS AND TOOL PROVENANCE
+
+Rust engine
+- Locked crate versions are recorded in experiments/transfer-bench/Cargo.lock.
+- TLS, hashing, discovery, SQLite and other third-party crates remain subject
+  to their upstream licenses. SQLite is distributed under its upstream terms.
+- The dependency lockfile and build scripts identify the sources used.
+
+Windows
+- .NET and Windows App SDK dependencies retain their upstream license terms;
+  resolved package versions are recorded in the project's packages.lock.json.
+- NSIS and its components retain their upstream licenses.
+
+Android
+- ZXing Core 3.5.3: Apache-2.0; see apps/android-preview/third-party.json and
+  tooling/winner-assets/ZXing-LICENSE.txt.
+- GitHub Octicons: MIT; see apps/android-preview/assets/licenses/Octicons-LICENSE.txt.
+
+Fonts
+- Space Grotesk, IBM Plex Sans and IBM Plex Mono: SIL Open Font License 1.1.
+  Source URLs and hashes are pinned in tooling/winner-assets/manifest.json.
+  See the upstream font license files retained with the pinned assets.
+
+This notice identifies the main components; it is not an exhaustive
+dependency-license audit. Existing third-party notices must be preserved.
+No private signing keys or device identities are included in the source.

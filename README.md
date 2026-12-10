@@ -6,12 +6,12 @@
 </p>
 
 <p align="center"><strong>Big files. Short distances.</strong></p>
-<p align="center">Direct file sharing between Windows and Android. No cloud account required.</p>
+<p align="center">Free, open-source file sharing between Windows and Android. No cloud account required.</p>
 
 <p align="center">
-  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Setup-0.4.2.exe"><img src="https://img.shields.io/badge/Windows-x64%20EXE-282828?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows installer"></a>
-  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Android.apk"><img src="https://img.shields.io/badge/Newer%20phones-Android%2010%2B-282828?style=for-the-badge&logo=android&logoColor=white" alt="Download APK for newer Android phones"></a>
-  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Android.apk"><img src="https://img.shields.io/badge/Older%20phones-Android%208%E2%80%939-282828?style=for-the-badge&logo=android&logoColor=white" alt="Download APK for older 64-bit Android phones"></a>
+  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Setup-0.4.2.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/windows.svg"><img src="docs/visuals/buttons/windows-light.svg" alt="Download Windows installer" width="224" height="48"></picture></a>
+  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Android.apk"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/android-new.svg"><img src="docs/visuals/buttons/android-new-light.svg" alt="Download APK for newer Android phones" width="224" height="48"></picture></a>
+  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Android.apk"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/android-old.svg"><img src="docs/visuals/buttons/android-old-light.svg" alt="Download APK for older 64-bit Android phones" width="224" height="48"></picture></a>
 </p>
 
 <p align="center">
@@ -67,4 +67,10 @@ SendNear uses a shared Rust transfer engine, a native WinUI Windows client and a
 
 Contributions are optional. All local transfer features remain available without payment.
 
-[Support SendNear via PayPal](https://www.paypal.com/paypalme/aceevisuals)
+<p align="center">
+  <a href="https://www.paypal.com/paypalme/aceevisuals"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/support.svg"><img src="docs/visuals/buttons/support-light.svg" alt="Support SendNear" width="224" height="48"></picture></a>
+</p>
+
+[GPL-3.0-only](LICENSE) &middot; [Third-party notices](NOTICE) &middot; [Trademark policy](TRADEMARKS.md)
+
+Copyright © 2026 Acevisuals Dev Co.

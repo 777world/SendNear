@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="224" height="48" viewBox="0 0 224 48" role="img" aria-labelledby="title">
+  <title id="title">Older phones</title>
+  <rect x="0.5" y="0.5" width="223" height="47" rx="9" fill="#ffffff" stroke="#d0d4d8"/>
+  <g transform="translate(19 14)" fill="none" stroke="#252729" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="1" width="10" height="18" rx="2"/><path d="M9 16h2"/></g>
+  <text x="121" y="29" text-anchor="middle" fill="#252729" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">Older phones</text>
+</svg>
