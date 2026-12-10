@@ -51,7 +51,7 @@ public sealed partial class MainWindow : Window
     }
     private void FeedbackAction(string kind,string value){
         ShowWindow();try{
-            if(kind=="file"){if(!File.Exists(value)||(File.GetAttributes(value)&System.IO.FileAttributes.ReparsePoint)!=0)throw new IOException("Received file no longer available");System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(value){UseShellExecute=true});}
+            if(kind=="file"){if(busy||offerDialog||pickerOpen)return;if(!File.Exists(value)||(File.GetAttributes(value)&System.IO.FileAttributes.ReparsePoint)!=0)throw new IOException("Received file no longer available");_ = HistoryAction(value,Path.GetExtension(value).Equals(".apk",StringComparison.OrdinalIgnoreCase)?"Send to Android":"Open file");}
             else if(kind=="folder"){if(!Directory.Exists(value))throw new IOException("Receive folder no longer available");System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(value){UseShellExecute=true});}
             else if(kind=="retry"){if(busy||offerDialog||pickerOpen||files.Count==0)return;var d=CurrentDevice(value);if(d==null){Status.Text="Recipient unavailable. Scan again.";return;}selectedDeviceId=value;page="Send";Render();Status.Text="Review your selection, then send again.";}
         }catch(Exception ex){Status.Text=ex.Message;}
@@ -68,18 +68,16 @@ public sealed partial class MainWindow : Window
     private bool pickerOpen;
     private bool showIdentityDetails;
     private volatile bool presenceReady;
-    [DllImport("sendnear_engine.dll",EntryPoint="sendnear_progress",CallingConvention=CallingConvention.Cdecl)]
-    private static extern int NativeProgress([Out]ulong[] values);
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? progressTimer,inboxTimer;
     private bool inboxChecking,transferCancelable,cancelRequested;
     private ContentDialog? incomingDialog;
     private string incomingToken="";
     private bool incomingLocal;
-    [DllImport("sendnear_engine.dll",EntryPoint="sendnear_cancel",CallingConvention=CallingConvention.Cdecl)]
-    private static extern int NativeCancel();
+    private string? activeTransferId;
     private void CancelTransfer(object sender,RoutedEventArgs e){
-        if(!transferCancelable||cancelRequested)return;
-        if(NativeCancel()==0){cancelRequested=true;CancelButton.IsEnabled=false;Status.Text="Cancelling transfer…";}
+        if(!transferCancelable||cancelRequested||activeTransferId==null)return;
+        try{if(engine.Cancel(activeTransferId)){cancelRequested=true;CancelButton.IsEnabled=false;Status.Text="Cancelling transfer…";}}
+        catch(Exception){Status.Text="Could not request transfer cancellation";}
     }
     private async Task CheckInbox(){
         if(inboxChecking||busy||!visible||!presenceReady||pickerOpen||(offerDialog&&incomingDialog==null))return;
@@ -95,7 +93,12 @@ public sealed partial class MainWindow : Window
     }
 
     private string page="Receive", card="", fingerprint="", peer="", endpoint="", alias="SendNear PC";
-    private string DefaultReceiveDirectory=>Path.Combine(UserDataPaths.GetDefault().Downloads,"SendNear");
+    private string DefaultReceiveDirectory=>
+#if SENDNEAR_UI_QA
+        Path.Combine(root,"qa-received");
+#else
+        Path.Combine(UserDataPaths.GetDefault().Downloads,"SendNear");
+#endif
     private string receiveOverride="",quickPeer="",accentChoice="Slate";
     private bool oled;
     private string language="en";private uint customAccent=0xc0451d;
@@ -173,7 +176,7 @@ public sealed partial class MainWindow : Window
     private void LoadOptions(){
         if(int.TryParse(Pref("control-port"),out int p)&&p>=1024&&p<=65535)controlPort=p;
         language=Pref("language","en");if(uint.TryParse(Pref("custom-accent"),System.Globalization.NumberStyles.HexNumber,null,out uint custom)&&custom<=0xffffff)customAccent=custom;
-        receiveOverride=Pref("receive-folder");quickPeer=Pref("quick-peer");accentChoice=Pref("accent","Slate");oled=Pref("oled")=="true";
+        receiveOverride=Pref("receive-folder");quickPeer=Pref("quick-peer");accentChoice=Pref("accent","Slate");oled=Pref("oled","false")=="true";
         if(!Path.IsPathFullyQualified(receiveOverride))receiveOverride="";
         try{foreach(var path in System.Text.Json.JsonSerializer.Deserialize<string[]>(Pref("receive-locations","[]"))??Array.Empty<string>())if(Path.IsPathFullyQualified(path))receiveLocations.Add(path);}catch{}
     }
@@ -228,26 +231,27 @@ public sealed partial class MainWindow : Window
     }
     private bool listener=false, advanced=false, scanning=false, visible=true, offerDialog=false;
     private readonly HashSet<string> seenOffers=new();
-    [DllImport("sendnear_engine.dll",EntryPoint="sendnear_presence_stop",CallingConvention=CallingConvention.Cdecl)]
-    private static extern int StopPresence();
     private JsonArray nearby=new();
     private StackPanel? deviceRows;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? discoveryTimer;
     private TextBox? address;
     private ToggleSwitch? listen;
-    [DllImport("sendnear_engine.dll",EntryPoint="sendnear_app_request",CallingConvention=CallingConvention.Cdecl)]
-    private static extern int Native([In]byte[] root,nuint rootLen,[In]byte[] req,nuint reqLen,[Out]byte[] output,nuint capacity);
-    public MainWindow(){
+    private readonly EngineClient engine;
+    public MainWindow():this(null){}
+    internal MainWindow(string? qaRoot){
+        if(qaRoot!=null)root=qaRoot;
+        engine=new EngineClient(root);
         InitializeComponent();LoadOptions();feedback=new Feedback(root,DispatcherQueue,FeedbackAction);Title="SendNear";AppWindow.Resize(new Windows.Graphics.SizeInt32(1080,760));
         ExtendsContentIntoTitleBar=true;SetTitleBar(TitleRegion);ConfigureNavigationMotion();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"Assets","SendNear.ico"));
         Shell.ActualThemeChanged+=(s,e)=>{UpdateChrome();if(!busy){SaveForm();Render();}};
-        if(File.Exists(Path.Combine(root,"appearance.txt"))&&Enum.TryParse<ElementTheme>(File.ReadAllText(Path.Combine(root,"appearance.txt")),out var mode))Shell.RequestedTheme=mode;
+        Shell.RequestedTheme=ElementTheme.Dark;
+        if(Enum.TryParse<ElementTheme>(Pref("appearance","Dark"),out var mode)&&Enum.IsDefined(mode))Shell.RequestedTheme=mode;
         UpdateChrome();
-        Shell.SizeChanged+=(s,e)=>{DockColumn.Width=new GridLength(e.NewSize.Width<720?180:246);UpdateTransferRail();Body.Padding=new Thickness(e.NewSize.Width<720?12:24);};
+        Shell.SizeChanged+=(s,e)=>{UpdateWorkspaceLayout();UpdateTransferRail();Body.Padding=new Thickness(e.NewSize.Width<720?12:24);};
         StageScroll.SizeChanged+=(s,e)=>UpdateBodyWidth();
         Directory.CreateDirectory(root);LoadFavorites();if(File.Exists(Path.Combine(root,"animations.txt"))&&bool.TryParse(File.ReadAllText(Path.Combine(root,"animations.txt")),out var motion))animations=motion;if(File.Exists(Path.Combine(root,"visibility.txt"))&&bool.TryParse(File.ReadAllText(Path.Combine(root,"visibility.txt")),out var shown))visible=shown;Render();_ = Refresh();
-        discoveryTimer=DispatcherQueue.CreateTimer();discoveryTimer.Interval=TimeSpan.FromSeconds(3);discoveryTimer.Tick+=async(s,e)=>{if(!busy&&!offerDialog){DrainExternalSelection();if(!pickerOpen)await RefreshNearby();}};discoveryTimer.Start();inboxTimer=DispatcherQueue.CreateTimer();inboxTimer.Interval=TimeSpan.FromMilliseconds(250);inboxTimer.Tick+=async(s,e)=>await CheckInbox();inboxTimer.Start();progressTimer=DispatcherQueue.CreateTimer();progressTimer.Interval=TimeSpan.FromMilliseconds(250);progressTimer.Tick+=(s,e)=>UpdateProgress();progressTimer.Start();AppWindow.Closing+=(s,e)=>{if(!exiting&&tray!=null){e.Cancel=true;HideWindow();}else if(busy){e.Cancel=true;Status.Text="A transfer is active. Close when it finishes.";}};if(Pref("tray")=="true")try{EnableTray(true);}catch(Exception ex){Status.Text=ex.Message;}Closed+=(s,e)=>{feedback?.Dispose();tray?.Dispose();discoveryTimer.Stop();inboxTimer?.Stop();progressTimer.Stop();if(!busy){foreach(var path in ownedTextFiles.ToArray())ReleaseText(path);}_ = Task.Run(()=>StopPresence());};
+        discoveryTimer=DispatcherQueue.CreateTimer();discoveryTimer.Interval=TimeSpan.FromSeconds(3);discoveryTimer.Tick+=async(s,e)=>{if(!busy&&!offerDialog){DrainExternalSelection();if(!pickerOpen)await RefreshNearby();}};discoveryTimer.Start();inboxTimer=DispatcherQueue.CreateTimer();inboxTimer.Interval=TimeSpan.FromMilliseconds(250);inboxTimer.Tick+=async(s,e)=>await CheckInbox();inboxTimer.Start();progressTimer=DispatcherQueue.CreateTimer();progressTimer.Interval=TimeSpan.FromMilliseconds(250);progressTimer.Tick+=(s,e)=>{UpdateProgress();_ = RefreshTransferCenter();};progressTimer.Start();AppWindow.Closing+=(s,e)=>{if(!exiting&&tray!=null){e.Cancel=true;HideWindow();}else if(busy){e.Cancel=true;Status.Text="A transfer is active. Close when it finishes.";}};if(Pref("tray")=="true")try{EnableTray(true);}catch(Exception ex){Status.Text=ex.Message;}Closed+=(s,e)=>{feedback?.Dispose();tray?.Dispose();discoveryTimer.Stop();inboxTimer?.Stop();progressTimer.Stop();if(!busy){foreach(var path in ownedTextFiles.ToArray())ReleaseText(path);}_ = Task.Run(()=>EngineClient.StopPresence());};
     }
     private readonly TransferEstimate transferEstimate=new();
     private void ResetRate(){transferEstimate.Reset();}
@@ -262,7 +266,9 @@ public sealed partial class MainWindow : Window
     }
     private void UpdateProgress(){
         if(!busy)return;
-        ulong[] p=new ulong[3];if(NativeProgress(p)!=0)return;CancelButton.Visibility=transferCancelable&&p[0]>0?Visibility.Visible:Visibility.Collapsed;CancelButton.IsEnabled=!cancelRequested;if(p[0]==0)return;
+        ulong[] p=new ulong[3];if(EngineClient.ReadProgress(p)!=0)return;
+        if(transferCancelable&&p[0]>0&&activeTransferId==null){try{activeTransferId=engine.ActiveTransferId();}catch(Exception){activeTransferId=null;}}
+        CancelButton.Visibility=transferCancelable&&p[0]>0&&activeTransferId!=null?Visibility.Visible:Visibility.Collapsed;CancelButton.IsEnabled=!cancelRequested;if(p[0]==0)return;
         bool pending=p[0]==1&&!cancelRequested;
         SetPendingApproval(pending);BusyBar.Visibility=pending?Visibility.Collapsed:Visibility.Visible;
         BusyBar.IsIndeterminate=(p[0]!=3&&p[0]!=5)||p[2]==0||p[1]>=p[2];
@@ -287,7 +293,7 @@ public sealed partial class MainWindow : Window
         railDismissed=!railDismissed;UpdateTransferRail();
     }
     private void UpdateTransferRail(){
-        bool available=busy&&transferCancelable&&Shell.ActualWidth>=1360;
+        bool available=page!="History"&&busy&&transferCancelable&&Shell.ActualWidth>=1360;
         bool open=available&&!railDismissed;
         RailToggle.Visibility=available?Visibility.Visible:Visibility.Collapsed;
         RailToggle.Background=Tone(open?"accentSoft":"raised");
@@ -326,14 +332,7 @@ public sealed partial class MainWindow : Window
         bar.ButtonPressedBackgroundColor=dark?Windows.UI.Color.FromArgb(255,65,65,65):Windows.UI.Color.FromArgb(255,210,210,210);
         bar.ButtonPressedForegroundColor=bar.ButtonForegroundColor;
     }
-    private JsonObject Request(JsonObject req){
-        byte[] a=Encoding.UTF8.GetBytes(root),b=Encoding.UTF8.GetBytes(req.ToJsonString()),output=new byte[65536];
-        int n=Native(a,(nuint)a.Length,b,(nuint)b.Length,output,(nuint)output.Length);
-        if(n<=0||n>output.Length)throw new IOException("Native engine failed");
-        JsonNode data=JsonNode.Parse(Encoding.UTF8.GetString(output,0,n))!;
-        if(data["ok"]?.GetValue<bool>()!=true)throw new IOException(data["error"]?.GetValue<string>()??"Operation failed");
-        return data["data"]!.AsObject();
-    }
+    private JsonObject Request(JsonObject req)=>engine.Request(req);
     private async Task Refresh(){await Work(()=>{var data=Request(new(){["op"]="identity"});card=data["card"]!.GetValue<string>();fingerprint=data["fingerprint"]!.GetValue<string>();var aliasPath=Path.Combine(root,"device-alias.txt");alias=File.Exists(aliasPath)?File.ReadAllText(aliasPath).Trim():data["alias"]?.GetValue<string>()??"SendNear PC";peer=data["peer"]?.GetValue<string>()??"";presenceReady=false;if(visible){Request(new(){["op"]="presence_start",["name"]=alias,["port"]=controlPort});presenceReady=true;}return visible?"Visible to nearby SendNear devices":"Hidden from nearby devices";});_ = RefreshNearby();}
     private volatile bool presenceUpdating;
     private async Task RefreshNearby(){
@@ -414,7 +413,7 @@ public sealed partial class MainWindow : Window
                     AutomationProperties.SetHeadingLevel(heading,Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
                     deviceRows.Children.Add(heading);previous=section;
                 }
-                var dev=current??remembered;string name=dev["name"]!.GetValue<string>();
+                var dev=current??remembered;string name=DeviceLabel(dev);
                 var detail=online?(id==selectedDeviceId?"Selected \u00b7 nearby":"Nearby"):manual?"Manual route \u00b7 verify on send":"Not detected";if(verifiedPeers.ContainsKey(id)){int misses=missedPeers.GetValueOrDefault(id,0);detail=misses>=2?"Connection lost":misses==1?"Checking connection":"Connected · verified";}else if(id==peer)detail=online?"Trusted · nearby":"Trusted · not connected";if(favorites.ContainsKey(id))detail+=" \u00b7 Favorite";
                 var row=DeviceCard(name,detail,dev["platform"]?.GetValue<string>()=="phone",current!=null?(s,e)=>{var latest=CurrentDevice(id);if(latest!=null)SelectDestination(latest);}:null);
                 row.Tag="recipient:"+id;
@@ -565,43 +564,12 @@ public sealed partial class MainWindow : Window
         discoveryHeading=Text(scanning?"Searching nearby":"No devices nearby",14,true);discoveryHeading.TextAlignment=TextAlignment.Center;panel.Children.Add(discoveryHeading);
         var hint=Text("Open SendNear on another device on the same Wi-Fi.",12);hint.TextAlignment=TextAlignment.Center;panel.Children.Add(hint);return panel;
     }
-    // Brand-derived mark, with a single breathing ring. No fake transfer percentage.
+    // Approved monochrome request symbol, uniform geometry, no decorative orbit.
     private FrameworkElement RequestMark(double size,ContentDialog? owner=null){
-        var stage=new Canvas{Width=size,Height=size,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
-        var surface=new Border{Width=size*.76*2/2,Height=size*.66,Background=Tone("accentSoft"),CornerRadius=new CornerRadius(size*.21)};
-        Canvas.SetLeft(surface,size*.12);Canvas.SetTop(surface,size*.17);stage.Children.Add(surface);
-        var arcs=new Microsoft.UI.Xaml.Shapes.Path{Stroke=Tone("accent"),StrokeThickness=1.5,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,
-            RenderTransformOrigin=new Windows.Foundation.Point(.5,.5),Width=size,Height=size};
-        var geometry=new PathGeometry();
-        foreach(double degrees in new[]{198.0,18.0}){
-            Windows.Foundation.Point Point(double angle){double r=size*.40,a=angle*Math.PI/180;return new(size*.5+r*Math.Cos(a),size*.5+r*Math.Sin(a));}
-            var figure=new PathFigure{StartPoint=Point(degrees),IsClosed=false};
-            figure.Segments.Add(new ArcSegment{Point=Point(degrees+57),Size=new Windows.Foundation.Size(size*.40,size*.40),SweepDirection=SweepDirection.Clockwise});
-            geometry.Figures.Add(figure);
-        }
-        arcs.Data=geometry;var transform=new CompositeTransform();arcs.RenderTransform=transform;stage.Children.Add(arcs);
-        var mark=new Image{Width=size*.47,Height=size*.36,Stretch=Stretch.Uniform,Source=new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource(
-            new Uri("ms-appx:///Assets/request-mark-"+(Shell.ActualTheme==ElementTheme.Dark?"light":"dark")+".svg"))};
-        Canvas.SetLeft(mark,size*.265);Canvas.SetTop(mark,size*.32);stage.Children.Add(mark);
-        var tracks=new List<Action<double>>{t=>{double wave=.5-.5*Math.Cos(t*Math.PI*2);transform.ScaleX=transform.ScaleY=1+.14*wave;arcs.Opacity=.55+.35*wave;}};
-        var timer=DispatcherQueue.CreateTimer();timer.Interval=TimeSpan.FromMilliseconds(33);
-        var clock=System.Diagnostics.Stopwatch.StartNew();bool mounted=false;
-        void Sync(){
-            bool active=mounted&&Motion&&AppWindow.IsVisible&&
-                !(AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter p&&p.State==Microsoft.UI.Windowing.OverlappedPresenterState.Minimized);
-            if(active&&!timer.IsRunning)timer.Start();else if(!active&&timer.IsRunning)timer.Stop();
-        }
-        timer.Tick+=(s,e)=>{if(!Motion||!AppWindow.IsVisible){timer.Stop();return;}foreach(var track in tracks)track(clock.Elapsed.TotalMilliseconds%2600/2600);};
-        void Changed(Microsoft.UI.Windowing.AppWindow s,Microsoft.UI.Windowing.AppWindowChangedEventArgs e)=>Sync();
-        void Activation(object s,WindowActivatedEventArgs e)=>Sync();
-        void MotionChanged(Windows.UI.ViewManagement.UISettings s,object e)=>DispatcherQueue.TryEnqueue(Sync);
-        void Mount(){if(mounted)return;mounted=true;AppWindow.Changed+=Changed;Activated+=Activation;
-            if(OperatingSystem.IsWindowsVersionAtLeast(10,0,19041))motionSettings.AnimationsEnabledChanged+=MotionChanged;Sync();}
-        void Unmount(){if(!mounted)return;mounted=false;Sync();AppWindow.Changed-=Changed;Activated-=Activation;
-            if(OperatingSystem.IsWindowsVersionAtLeast(10,0,19041))motionSettings.AnimationsEnabledChanged-=MotionChanged;}
-        if(owner!=null){owner.Opened+=(s,e)=>Mount();owner.Closed+=(s,e)=>Unmount();}
-        else{stage.Loaded+=(s,e)=>Mount();stage.Unloaded+=(s,e)=>Unmount();}
-        return stage;
+        return new Image{Width=size*.76,Height=size*.76,Stretch=Stretch.Uniform,
+            HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,
+            Source=new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource(
+                new Uri("ms-appx:///Assets/request-mark-"+(Shell.ActualTheme==ElementTheme.Dark?"light":"dark")+".svg"))};
     }
     private FrameworkElement IncomingRequestContent(JsonObject offer,ContentDialog owner){
         var box=new StackPanel{Spacing=12,MinWidth=260,MaxWidth=440};
@@ -642,24 +610,42 @@ public sealed partial class MainWindow : Window
                 if(local&&offer["direct"]?.GetValue<bool>()==true&&qrReceivePeer!=""&&offer["sender"]?.GetValue<string>()==qrReceivePeer&&offer["bytes"]?.GetValue<long>() is long size&&size>=0&&size<=1073741824L){qrReceivePeer="";await ReceiveOffer(offer,false,true);return;}if(QuickEligible(offer)){await ReceiveOffer(offer,true);return;}FeedbackEvent("incoming",token,"Incoming transfer",offer["count"]+" file(s) from "+offer["name"]);ShowWindow();
                 var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Receive from "+offer["name"]+"?",PrimaryButtonText="Accept",CloseButtonText="Decline"};
                 dialog.Content=IncomingRequestContent(offer,dialog);
+                var outgoing=local&&CanExchange(offer)?(JsonObject)Destination()!.DeepClone():null;
+                if(outgoing!=null){
+                    dialog.SecondaryButtonText="Accept and send";
+                    if(dialog.Content is StackPanel content)
+                        content.Children.Add(Text("Optional: also send your current selection to "+DeviceLabel(outgoing)+". Review both actions before starting.",12));
+                }
                 dialog.Resources["ContentDialogMaxWidth"]=460d;
                 dialog.Resources["ContentDialogMinWidth"]=Math.Min(360d,Math.Max(260d,Shell.ActualWidth-48));
                 dialog.DefaultButton=ContentDialogButton.None;
                 var declineStyle=new Style(typeof(Button));declineStyle.Setters.Add(new Setter(Control.BackgroundProperty,Tone("raised")));declineStyle.Setters.Add(new Setter(Control.ForegroundProperty,Tone("ink")));declineStyle.Setters.Add(new Setter(Control.BorderBrushProperty,Tone("line")));declineStyle.Setters.Add(new Setter(Control.CornerRadiusProperty,new CornerRadius(10)));declineStyle.Setters.Add(new Setter(FrameworkElement.MinHeightProperty,44d));dialog.CloseButtonStyle=declineStyle;
                 var acceptStyle=new Style(typeof(Button));acceptStyle.Setters.Add(new Setter(Control.BackgroundProperty,AccentFill()));acceptStyle.Setters.Add(new Setter(Control.ForegroundProperty,Tone("accentInk")));acceptStyle.Setters.Add(new Setter(Control.CornerRadiusProperty,new CornerRadius(10)));acceptStyle.Setters.Add(new Setter(FrameworkElement.MinHeightProperty,44d));dialog.PrimaryButtonStyle=acceptStyle;
-                incomingDialog=dialog;incomingToken=token;incomingLocal=local;var answer=await ShowStyled(dialog);incomingDialog=null;incomingToken="";incomingLocal=false;if(answer==ContentDialogResult.Primary)await ReceiveOffer(offer,false);else{feedback?.Cancel("incoming",token);while(presenceUpdating)await Task.Delay(20);try{await Task.Run(()=>Request(new(){["op"]="offer_decline",["offer"]=offer.DeepClone()}));}catch{}}
+                incomingDialog=dialog;incomingToken=token;incomingLocal=local;var answer=await ShowStyled(dialog);incomingDialog=null;incomingToken="";incomingLocal=false;if(answer==ContentDialogResult.Primary)await ReceiveOffer(offer,false);else if(answer==ContentDialogResult.Secondary&&outgoing!=null){await ConfirmExchange(offer,outgoing);}else{feedback?.Cancel("incoming",token);while(presenceUpdating)await Task.Delay(20);try{await Task.Run(()=>Request(new(){["op"]="offer_decline",["offer"]=offer.DeepClone()}));}catch{}}
             }finally{offerDialog=false;}return;
         }
     }
-    private async Task ChooseDevice(JsonObject dev){
+    private string VerifiedSendRoute(JsonObject dev){
+        var routes=dev["addresses"]!.AsArray();
+        if(routes.Count==0)throw new IOException("No local address for this device. Scan again.");
+        if(dev["control"]?.GetValue<bool>()!=true)return routes[0]!.GetValue<string>();
+        var probe=Request(new(){["op"]="device_probe",["card"]=dev["card"]!.DeepClone(),["addresses"]=routes.DeepClone()});
+        string route=Field(probe,"address");
+        if(!Flag(probe,"connected")||!routes.Any(a=>a?.GetValue<string>()==route))
+            throw new IOException("Device is not reachable with the expected identity. Open SendNear on the other device and scan again, or use its local address.");
+        return route;
+    }
+    private async Task ChooseDevice(JsonObject dev,string? queueId=null){
         if(busy||offerDialog)return;if(files.Count==0){Status.Text="Choose files first.";return;}
         var a=new JsonArray();foreach(var f in files)a.Add(new JsonObject{["path"]=f.Path,["name"]=f.Name});
-        string name=dev["name"]!.GetValue<string>(),publicCard=dev["card"]!.GetValue<string>(),target=dev["addresses"]!.AsArray()[0]!.GetValue<string>();
+        string name=dev["name"]!.GetValue<string>(),publicCard=dev["card"]!.GetValue<string>();
         string key=Guid.NewGuid().ToString("N"),summary=files.Count==1?files[0].Name:files.Count+" files";bool sent=false;transferCancelable=true;receivingTransfer=false;transferPeer=name;cancelRequested=false;
         await Work(()=>{
+            string target=VerifiedSendRoute(dev);
             var prepared=Request(new(){["op"]="offer_prepare",["card"]=publicCard,["files"]=a.DeepClone()});
             DispatcherQueue.TryEnqueue(()=>{Status.Text="Waiting for "+name+" to accept.\nSecurity code: "+prepared["code"];});
-            var r=Request(new(){["op"]="offer_send",["card"]=publicCard,["address"]=target,["name"]=alias,["session"]=prepared["session"]!.GetValue<string>(),["files"]=a,["direct"]=dev["control"]?.GetValue<bool>()==true});
+            var offer=new JsonObject{["op"]="offer_send",["card"]=publicCard,["address"]=target,["name"]=alias,["session"]=prepared["session"]!.GetValue<string>(),["files"]=a,["direct"]=dev["control"]?.GetValue<bool>()==true};
+            var r=Request(queueId==null?offer:new JsonObject{["op"]="queue_run",["id"]=queueId,["request_json"]=offer.ToJsonString()});
             sent=true;foreach(var file in files)ReleaseText(file.Path);files.Clear();return "Sent "+r["count"]+" file(s) · verified";
         });
         transferCancelable=false;CancelButton.Visibility=Visibility.Collapsed;if(sent)FeedbackEvent("sent",key,"Files sent",summary+" to "+name);else FeedbackEvent("failed",key,cancelRequested?"Transfer cancelled":"Transfer failed",summary+" to "+name+" - "+Status.Text,("Retry","retry",dev["id"]!.GetValue<string>()));
@@ -672,7 +658,7 @@ public sealed partial class MainWindow : Window
         var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Verify "+name,Content=Text("On the other device, open Settings and check that its identity matches exactly:\n\n"+id+"\n\nThen select this PC on that device and verify its identity too. Never trust a name alone."),PrimaryButtonText="Trust device",CloseButtonText="Cancel"};
         if(await ShowStyled(dialog)==ContentDialogResult.Primary)await Work(()=>{peer=Request(new(){["op"]="pair",["card"]=publicCard})["peer"]!.GetValue<string>();return name+" trusted. Confirm this PC on the other device too.";});
     }
-    private async Task Work(Func<string> job){if(busy)return;ResetRate();railDismissed=false;railSignalProgress=-1;busy=true;ProgressDetail.Text="";Status.Text="Preparing…";BusyBar.IsIndeterminate=true;BusyBar.Value=0;BusyBar.Visibility=Visibility.Visible;TransferPanel.Visibility=Visibility.Visible;TransferHeading.Text=transferCancelable?(receivingTransfer?"Receiving from ":"Sending to ")+transferPeer:"Preparing";TransferPercent.Text="";Status.Visibility=receivingTransfer?Visibility.Collapsed:Visibility.Visible;Render();while(presenceUpdating)await Task.Delay(20);try{Status.Text=await Task.Run(job);}catch(Exception ex){Status.Text=ex.Message=="Transfer cancelled"?"Transfer cancelled. Your selection is preserved.":"Error: "+ex.Message;}finally{busy=false;receivingTransfer=false;transferPeer="";SetPendingApproval(false);CancelButton.Visibility=Visibility.Collapsed;BusyBar.Visibility=Visibility.Collapsed;TransferPanel.Visibility=Visibility.Collapsed;Status.Visibility=Visibility.Visible;ProgressDetail.Text="";Render();}}
+    private async Task Work(Func<string> job){if(busy)return;activeTransferId=null;ResetRate();railDismissed=false;railSignalProgress=-1;busy=true;ProgressDetail.Text="";Status.Text="Preparing…";BusyBar.IsIndeterminate=true;BusyBar.Value=0;BusyBar.Visibility=Visibility.Visible;TransferPanel.Visibility=Visibility.Visible;TransferHeading.Text=transferCancelable?(receivingTransfer?"Receiving from ":"Sending to ")+transferPeer:"Preparing";TransferPercent.Text="";Status.Visibility=receivingTransfer?Visibility.Collapsed:Visibility.Visible;Render();while(presenceUpdating)await Task.Delay(20);try{Status.Text=await Task.Run(job);}catch(Exception ex){Status.Text=ex.Message=="Transfer cancelled"?"Transfer cancelled. Your selection is preserved.":"Error: "+ex.Message;}finally{busy=false;receivingTransfer=false;transferPeer="";SetPendingApproval(false);CancelButton.Visibility=Visibility.Collapsed;BusyBar.Visibility=Visibility.Collapsed;TransferPanel.Visibility=Visibility.Collapsed;Status.Visibility=Visibility.Visible;ProgressDetail.Text="";Render();}}
     private void SaveForm(){if(address!=null){endpoint=address.Text.Trim();listener=listen?.IsOn??false;}address=null;listen=null;}
     private bool Dark=>Shell.ActualTheme==ElementTheme.Dark;
     private bool GradientAccent=>Pref("gradient-accent","true")=="true";
@@ -698,13 +684,13 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<uint,SolidColorBrush> toneCache=new();
     private SolidColorBrush Tone(string key){
         uint rgb=(Dark,key) switch {
-            (false,"surface")=>0xf2f0ea,(true,"surface")=>0x131311,
-            (false,"raised")=>0xfaf9f5,(true,"raised")=>0x1b1a17,
-            (false,"sunken")=>0xe8e5dd,(true,"sunken")=>0x201f1b,
-            (false,"line")=>0xdcd7cc,(true,"line")=>0x2e2c27,
-            (false,"ink")=>0x1a1917,(true,"ink")=>0xf3f0e9,
-            (false,"secondary")=>0x5b564d,(true,"secondary")=>0xa49d91,
-            (false,"muted")=>0x6f6759,(true,"muted")=>0x8b8375,
+            (false,"surface")=>0xf2f0ea,(true,"surface")=>OfficialDark.Surface,
+            (false,"raised")=>0xfaf9f5,(true,"raised")=>OfficialDark.Raised,
+            (false,"sunken")=>0xe8e5dd,(true,"sunken")=>OfficialDark.Sunken,
+            (false,"line")=>0xdcd7cc,(true,"line")=>OfficialDark.Line,
+            (false,"ink")=>0x1a1917,(true,"ink")=>OfficialDark.Ink,
+            (false,"secondary")=>0x5b564d,(true,"secondary")=>OfficialDark.Secondary,
+            (false,"muted")=>0x6f6759,(true,"muted")=>OfficialDark.Muted,
             (false,"accent")=>0xc0451d,(true,"accent")=>0xff7a45,
             (false,"accentInk")=>0xfff7f3,(true,"accentInk")=>0x24110a,
             (false,"accentSoft")=>0xf2e0d6,(true,"accentSoft")=>0x2c1d15,
@@ -713,9 +699,9 @@ public sealed partial class MainWindow : Window
         if(accentChoice!="Ember")rgb=(accentChoice,Dark,key) switch{
             ("Ocean",false,"accent")=>0x075985,("Ocean",true,"accent")=>0x7dd3fc,("Ocean",false,"accentSoft")=>0xdceef8,("Ocean",true,"accentSoft")=>0x142f40,
             ("Forest",false,"accent")=>0x27653c,("Forest",true,"accent")=>0x86d7a3,("Forest",false,"accentSoft")=>0xe1eddf,("Forest",true,"accentSoft")=>0x183324,
-            ("Slate",false,"accent")=>0x3d485b,("Slate",true,"accent")=>0xc6d2e5,("Slate",false,"accentSoft")=>0xe3e7ee,("Slate",true,"accentSoft")=>0x282f3a,
-            (_ ,true,"accentInk")=>0x101820,(_,false,"accentInk")=>0xffffff,_=>rgb};
-        if(accentChoice=="Custom"){uint custom=CustomPalette.Accent(customAccent,Dark);rgb=key switch{"accent"=>custom,"accentInk"=>CustomPalette.Ink(custom),"accentSoft"=>CustomPalette.Mix(Dark?0x1b1a17u:0xf2f0eau,custom,.16),_=>rgb};}
+            ("Slate",false,"accent")=>0x3d485b,("Slate",true,"accent")=>OfficialDark.Accent,("Slate",false,"accentSoft")=>0xe3e7ee,("Slate",true,"accentSoft")=>OfficialDark.AccentSoft,
+            (_ ,true,"accentInk")=>OfficialDark.AccentInk,(_,false,"accentInk")=>0xffffff,_=>rgb};
+        if(accentChoice=="Custom"){uint custom=CustomPalette.Accent(customAccent,Dark);rgb=key switch{"accent"=>custom,"accentInk"=>CustomPalette.Ink(custom),"accentSoft"=>CustomPalette.Mix(Dark?OfficialDark.Raised:0xf2f0eau,custom,.16),_=>rgb};}
         if(!toneCache.TryGetValue(rgb,out var brush)){brush=new SolidColorBrush(ColorOf(rgb));toneCache[rgb]=brush;}return brush;
     }
     private TextBlock Text(string s,double size=14,bool bold=false)=>new(){Text=L(s),FontSize=size,Foreground=Tone(size<=12?"secondary":"ink"),FontFamily=new FontFamily("ms-appx:///Assets/Fonts/IBMPlexSans.ttf#IBM Plex Sans"),TextWrapping=TextWrapping.Wrap,FontWeight=bold?Microsoft.UI.Text.FontWeights.SemiBold:Microsoft.UI.Text.FontWeights.Normal};
@@ -838,7 +824,11 @@ public sealed partial class MainWindow : Window
     private TextBlock? discoveryHeading;
     private event Action? SignalStateChanged;
     private TextBlock? receiveState,receiveHint;
-    private void UpdateReceiveState(){SignalStateChanged?.Invoke();if(page!="Receive"||receiveState==null||receiveHint==null)return;receiveState.Text=busy?"Operation in progress":!visible?"Hidden from nearby devices":presenceReady?"Ready to receive":"Waiting for local network";receiveState.Foreground=Tone(visible&&presenceReady&&!busy?"ink":"muted");receiveHint.Text=L(!visible?"Turn on visibility to receive.":busy?"See transfer status below.":presenceReady?"Keep SendNear open to receive files.":"Check your network connection.");}
+    private void UpdateReceiveState(){SignalStateChanged?.Invoke();if(page!="Receive"||receiveState==null||receiveHint==null)return;receiveState.Text=busy?"Operation in progress":!visible?"Hidden from nearby devices":presenceReady?"Ready to receive":"Waiting for local network";receiveState.Foreground=Tone(visible&&presenceReady&&!busy?"ink":"muted");receiveHint.Text=L(!visible?"Turn on visibility to receive.":busy?"See transfer status below.":presenceReady?"Choose this PC from SendNear on another PC or phone.":"Check your network connection.");}
+    private string DeviceLabel(JsonObject dev){
+        string name=Field(dev,"name","Device"),id=Field(dev,"id");
+        return id.Length>=8&&observedDevices.Values.Count(d=>string.Equals(Field(d,"name"),name,StringComparison.OrdinalIgnoreCase))>1?name+" · "+id[..8]:name;
+    }
     private string renderedDevices="";
     private void RememberDevices(){if(manualDevice!=null)observedDevices[manualDevice["id"]!.GetValue<string>()]=(JsonObject)manualDevice.DeepClone();foreach(var dev in nearby.OfType<JsonObject>())observedDevices[dev["id"]!.GetValue<string>()]=(JsonObject)dev.DeepClone();foreach(var entry in favorites)if(!observedDevices.ContainsKey(entry.Key))observedDevices[entry.Key]=(JsonObject)entry.Value.DeepClone();while(observedDevices.Count>favorites.Count+32){var stale=observedDevices.Keys.FirstOrDefault(k=>!favorites.ContainsKey(k));if(stale==null)break;observedDevices.Remove(stale);}}
     private async void SendSelected(object sender,RoutedEventArgs e){var dev=Destination();if(dev!=null)await ChooseDevice(dev);}
@@ -910,11 +900,18 @@ public sealed partial class MainWindow : Window
     }
     private async Task HistoryAction(string file,string action){
         try{
-            if(action=="Save a copy"){await Export(file);}
+            if(action=="Send to Android"||action=="Send again"){
+                if(busy||offerDialog||pickerOpen)return;
+                if(!File.Exists(file)||(File.GetAttributes(file)&System.IO.FileAttributes.ReparsePoint)!=0)throw new IOException("Package is no longer available");
+                var selected=await StorageFile.GetFileFromPathAsync(file);
+                if(busy||offerDialog||pickerOpen)return;
+                page="Send";selectedDeviceId="";AddSelectedFiles(new[]{selected});Status.Text="Choose a PC or phone, then select Send.";
+            }
+            else if(action=="Save a copy"){await Export(file);}
             else if(action=="Open file"){
-                if(!File.Exists(file))throw new IOException("File no longer exists");
+                if(!File.Exists(file)||(File.GetAttributes(file)&System.IO.FileAttributes.ReparsePoint)!=0)throw new IOException("File no longer available");
                 // Never silently execute received programs or scripts.
-                if(new[]{".exe",".msi",".bat",".cmd",".ps1",".com",".scr",".js",".vbs",".lnk",".reg",".apk"}.Contains(Path.GetExtension(file).ToLowerInvariant())){
+                if(new[]{".exe",".msi",".msix",".msixbundle",".appx",".appxbundle",".bat",".cmd",".ps1",".com",".scr",".js",".vbs",".lnk",".reg",".apk"}.Contains(Path.GetExtension(file).ToLowerInvariant())){
                     var confirm=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Open downloaded application?",Content=Text("Only open executable files from sources you trust."),PrimaryButtonText="Open",CloseButtonText="Cancel"};
                     if(await ShowStyled(confirm)!=ContentDialogResult.Primary)return;
                 }
@@ -938,7 +935,7 @@ public sealed partial class MainWindow : Window
             var paths=await Task.Run(ReceivedPaths);
             if(page!="History"||!Body.Children.Contains(host))return;
             host.Children.Clear();var actions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
-            actions.Children.Add(Button("Open folder",(s,e)=>OpenReceivedFolder()));var clear=Button("Delete history",async(s,e)=>await ClearReceivedHistory());clear.IsEnabled=paths.Length>0&&!busy;actions.Children.Add(clear);host.Children.Add(actions);
+            actions.Children.Add(Button("Open folder",(s,e)=>OpenReceivedFolder()));var clear=Button("Clear history",async(s,e)=>await ClearReceivedHistory());clear.IsEnabled=paths.Length>0&&!busy;actions.Children.Add(clear);host.Children.Add(actions);
             if(paths.Length==0){host.Children.Add(Text("No received files yet",18,true));host.Children.Add(Text("Files you receive will appear here.",13));return;}
             int shown=0;Button? more=null;
             void Append(){if(more!=null)host.Children.Remove(more);int end=Math.Min(paths.Length,shown+20);for(;shown<end;shown++)host.Children.Add(HistoryRow(paths[shown]));if(shown<paths.Length){more=Button("Show more received files",(s,e)=>Append());host.Children.Add(more);}}
@@ -959,19 +956,25 @@ public sealed partial class MainWindow : Window
             preview.Children.Add(android);
         }else preview.Children.Add(new FontIcon{Glyph="\uE7C3",FontSize=24,Foreground=Tone("secondary"),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center});
         if(new[]{".png",".jpg",".jpeg",".webp",".gif",".bmp",".heic",".heif",".mp4",".mov",".mkv",".webm"}.Contains(ext)){var image=new Image{Width=52,Height=52,Stretch=Stretch.UniformToFill};preview.Children.Add(image);image.Loaded+=async(s,e)=>await PreviewImage(image,file);}
-        row.Children.Add(new Border{Width=52,Height=52,CornerRadius=new CornerRadius(10),Background=Tone("sunken"),Child=preview});
-        var labels=new StackPanel{Spacing=4,VerticalAlignment=VerticalAlignment.Center};var name=Text(Path.GetFileName(file),14,true);name.MaxLines=1;name.TextTrimming=TextTrimming.CharacterEllipsis;labels.Children.Add(name);labels.Children.Add(Text(File.GetLastWriteTime(file).ToString("g")+"  \u00b7  "+FileSize(file),12));Grid.SetColumn(labels,1);row.Children.Add(labels);
+        var main=new Grid{ColumnSpacing=12};main.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(52)});main.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        main.Children.Add(new Border{Width=52,Height=52,CornerRadius=new CornerRadius(10),Background=Tone("sunken"),Child=preview});
+        var labels=new StackPanel{Spacing=4,VerticalAlignment=VerticalAlignment.Center};var name=Text(Path.GetFileName(file),14,true);name.MaxLines=1;name.TextTrimming=TextTrimming.CharacterEllipsis;labels.Children.Add(name);labels.Children.Add(Text(File.GetLastWriteTime(file).ToString("g")+"  \u00b7  "+FileSize(file),12));Grid.SetColumn(labels,1);main.Children.Add(labels);
+        string primary=ext==".apk"?"Send to Android":"Open file";
+        if(ext==".apk")labels.Children.Add(Text("Android package · Send to phone",12));
+        var open=Button(primary,async(s,e)=>{if(!busy&&!offerDialog&&!pickerOpen)await HistoryAction(file,primary);});
+        open.Content=main;open.HorizontalContentAlignment=HorizontalAlignment.Stretch;open.Padding=new Thickness(4,6,4,6);open.BorderThickness=new Thickness(0);open.Background=Tone("surface");
+        AutomationProperties.SetName(open,primary+": "+Path.GetFileName(file));Grid.SetColumnSpan(open,2);row.Children.Add(open);
         var more=Button("\u22ee",(s,e)=>{});more.Width=38;more.Padding=new Thickness(6);Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(more,"Actions for "+Path.GetFileName(file));Grid.SetColumn(more,2);row.Children.Add(more);
         more.Click+=async(s,e)=>{if(busy||offerDialog)return;offerDialog=true;string? picked=null;try{
             var options=new StackPanel{Spacing=6};var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title=Path.GetFileName(file),Content=options,CloseButtonText="Cancel"};
-            foreach(var action in file.StartsWith(Path.Combine(root,"received")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)?new[]{"Save a copy","Open file","Show in folder","Information"}:new[]{"Open file","Show in folder","Information","Delete from history"})options.Children.Add(Button(action,(a,b)=>{picked=action;dialog.Hide();}));
-            await ShowStyled(dialog);if(picked!=null)await HistoryAction(file,picked);
+            foreach(var action in file.StartsWith(Path.Combine(root,"received")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)?new[]{"Save a copy",primary,"Send again","Show in folder","Information"}.Distinct():new[]{primary,"Send again","Show in folder","Information","Delete from history"}.Distinct())options.Children.Add(Button(action,(a,b)=>{picked=action;dialog.Hide();}));
+            await ShowStyled(dialog);offerDialog=false;if(picked!=null)await HistoryAction(file,picked);
         }finally{offerDialog=false;}};
         return row;
     }
     private void OpenReceivedHistory(object sender,RoutedEventArgs e){
         if(busy||offerDialog||pickerOpen)return;
-        SaveForm();page="History";Render();
+        SaveForm();centerSection="Received";page="History";Render();
     }
     private async void ShowDeviceInfo(object sender,RoutedEventArgs e){
         if(busy||offerDialog||pickerOpen)return;offerDialog=true;
@@ -984,6 +987,7 @@ public sealed partial class MainWindow : Window
             Row("Device name",alias);Row("Local IP",addresses.Length==0?"No local IPv4 address":string.Join("\n",addresses));
             Row("Port",visible&&presenceReady?controlPort.ToString():"Not listening");
             Row("Visibility",!visible?"Hidden":presenceReady?"Ready to receive":"Not confirmed");
+            Row("Identity",fingerprint==""?"Not available":fingerprint);
             var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Device information",Content=content,PrimaryButtonText="Pairing code",CloseButtonText="Done"};
             pairing=await ShowStyled(dialog)==ContentDialogResult.Primary;
         }catch(Exception ex){Status.Text="Device information unavailable: "+ex.Message;}
@@ -1034,8 +1038,8 @@ public sealed partial class MainWindow : Window
     }
     private JsonObject? Destination()=>nearby.OfType<JsonObject>().FirstOrDefault(d=>d["id"]?.GetValue<string>()==selectedDeviceId)??(manualDevice?["id"]?.GetValue<string>()==selectedDeviceId?manualDevice:null);
     private void UpdateDestination(){
-        var dev=Destination();DestinationName.Text=dev==null?"Select a nearby device":dev["name"]!.GetValue<string>();
-        SendButton.IsEnabled=!busy&&files.Count>0&&dev!=null;SendButton.Visibility=Visibility.Visible;SendButton.Content=L("Send");
+        var dev=Destination();DestinationName.Text=dev==null?"Choose device":DeviceLabel(dev);
+        SendButton.IsEnabled=QueueButton.IsEnabled=!busy&&files.Count>0&&dev!=null;SendButton.Visibility=Visibility.Visible;SendButton.Content=L("Send");
     }
     private async void SelectDestination(JsonObject dev){if(busy||offerDialog||pickerOpen)return;selectedDeviceId=dev["id"]!.GetValue<string>();if(page!="Send"){SaveForm();page="Send";Render();return;}if(files.Count>0&&AutoSend&&peer!=""&&peer==selectedDeviceId){await ChooseDevice(dev);return;}PopulateDevices();UpdateDestination();Status.Text=L(files.Count==0?"Choose files, then select Send.":"Recipient selected."); }
     private string settingsPage="Appearance";
@@ -1048,10 +1052,17 @@ public sealed partial class MainWindow : Window
         ("Privacy","\uE72E","How your data is handled"),
         ("Connection","\uE968","Network and diagnostics")
     };
+    private void UpdateWorkspaceLayout(){
+        bool center=page=="History";
+        DockSurface.Visibility=center?Visibility.Collapsed:Visibility.Visible;
+        StageHeader.Visibility=center?Visibility.Collapsed:Visibility.Visible;
+        StageHeaderRow.Height=new GridLength(center?0:56);
+        DockColumn.Width=new GridLength(center?0:Shell.ActualWidth<720?180:246);
+    }
     private void UpdateBodyWidth(){
-        Body.HorizontalAlignment=page=="Settings"?HorizontalAlignment.Left:HorizontalAlignment.Stretch;
-        Body.MaxWidth=double.PositiveInfinity;
-        Body.Width=page=="Settings"&&StageScroll.ActualWidth>32?Math.Min(760,StageScroll.ActualWidth-16):double.NaN;
+        Body.HorizontalAlignment=page=="Settings"?HorizontalAlignment.Left:page=="History"?HorizontalAlignment.Center:HorizontalAlignment.Stretch;
+        Body.MaxWidth=page=="History"?920:double.PositiveInfinity;
+        Body.Width=(page=="Settings"||page=="History")&&StageScroll.ActualWidth>32?Math.Min(page=="Settings"?760:920,StageScroll.ActualWidth-16):double.NaN;
     }
     private void BuildSettingsDock(){
         Dock.Children.Clear();deviceRows=null;discoveryEmpty=null;scanButton=null;
@@ -1080,7 +1091,7 @@ public sealed partial class MainWindow : Window
         AutomationProperties.SetName(DockAddress,DockAddressLabel.Text);AutomationProperties.SetName(DockPair,DockPairLabel.Text);
         Dock.Children.Clear();var self=new Border{Padding=new Thickness(16,12,16,12),Child=DeviceCard(alias,"Windows",false,null)};Dock.Children.Add(self);
         var v=new ToggleSwitch{Header=L("Visible nearby"),IsOn=visible,IsEnabled=!busy,OnContent=Text("Everyone on this network",12),OffContent=Text("Hidden from everyone",12),FontSize=12};foreach(string k in new[]{"ToggleSwitchFillOn","ToggleSwitchFillOnPointerOver","ToggleSwitchFillOnPressed","ToggleSwitchStrokeOn","ToggleSwitchStrokeOnPointerOver","ToggleSwitchStrokeOnPressed"})v.Resources[k]=Tone("accent");
-        v.Toggled+=async(s,e)=>{if(busy||v.IsOn==visible)return;try{AtomicPreferences.Write(Path.Combine(root,"visibility.txt"),v.IsOn.ToString());}catch(Exception ex){Status.Text="Could not save visibility: "+ex.Message;v.IsOn=visible;return;}visible=v.IsOn;if(visible)await Refresh();else await Work(()=>{if(StopPresence()!=0)throw new IOException("Could not hide device");return "Hidden from nearby devices";});};
+        v.Toggled+=async(s,e)=>{if(busy||v.IsOn==visible)return;try{AtomicPreferences.Write(Path.Combine(root,"visibility.txt"),v.IsOn.ToString());}catch(Exception ex){Status.Text="Could not save visibility: "+ex.Message;v.IsOn=visible;return;}visible=v.IsOn;if(visible)await Refresh();else await Work(()=>{if(EngineClient.StopPresence()!=0)throw new IOException("Could not hide device");return "Hidden from nearby devices";});};
         AutomationProperties.SetName(v,L("Visible nearby"));
         Dock.Children.Add(new Border{Padding=new Thickness(16,0,12,10),Child=v});
         Dock.Children.Add(new Border{Height=1,Background=Tone("line")});
@@ -1207,7 +1218,7 @@ public sealed partial class MainWindow : Window
             button.IsEnabledChanged+=(s,e)=>{if(!button.IsEnabled)Animate(1,0);};
         }
     }
-    private void Navigate(object sender,RoutedEventArgs e){if(pickerOpen||(busy&&!receivingTransfer)||(offerDialog&&!receivingTransfer))return;var next=((Button)sender).Tag as string??(string)((Button)sender).Content;next=next=="Activity"?"History":next;if(next==page)return;SaveForm();page=next;var clock=System.Diagnostics.Stopwatch.StartNew();Render();Enter(Body);System.Diagnostics.Debug.WriteLine("SendNear navigation "+page+" "+clock.Elapsed.TotalMilliseconds+" ms");}
+    private void Navigate(object sender,RoutedEventArgs e){var next=((Button)sender).Tag as string??(string)((Button)sender).Content;next=next=="Activity"?"History":next;if(pickerOpen||(busy&&!receivingTransfer&&next!="History")||(offerDialog&&!receivingTransfer))return;if(next==page)return;SaveForm();page=next;var clock=System.Diagnostics.Stopwatch.StartNew();Render();Enter(Body);System.Diagnostics.Debug.WriteLine("SendNear navigation "+page+" "+clock.Elapsed.TotalMilliseconds+" ms");}
     private async Task Discover(){
         await Work(()=>{var data=Request(new(){["op"]="discover",["role"]=page=="Receive"?"receive":"send"});var addresses=data["addresses"]!.AsArray();if(addresses.Count==0)return "No matching listener found. Start the opposite transfer on the paired device, or use a manual address.";endpoint=addresses[0]!.GetValue<string>();listener=false;return addresses.Count+" candidate address(es) found. Identity is verified when connecting.";});
     }
@@ -1224,7 +1235,7 @@ public sealed partial class MainWindow : Window
         listen=new ToggleSwitch{Header="Connection role",OnContent="Listen on this device",OffContent="Connect to other device",IsOn=listener,IsEnabled=!busy};Add(listen);
         Add(Text("One device listens on its own IP; the other connects to that address.",12));
     }
-    private void Render(){transition?.Stop();if(transitionView!=null){transitionView.Opacity=1;transitionView.RenderTransform=null;}transition=null;transitionView=null;homeSignalUpdate=null;receiveState=null;receiveHint=null;discoveryHeading=null;Body.Children.Clear();group=null;deviceRows=null;address=null;listen=null;PageTitle.Text=L(page=="History"?"Activity":page);SelectionSummary.Text=page=="Send"&&files.Count>0?files.Count+" selected":page=="Receive"?L(quickPeer!=""&&quickPeer==peer?"Trusted quick receive":"Approval required"):"";DestinationSurface.Visibility=page=="Send"?Visibility.Visible:Visibility.Collapsed;RailState.Text=busy?"Preparing…":"";RailPercent.Text="";RailProgress.Visibility=Visibility.Collapsed;UpdateTransferRail();foreach(Button b in Nav.Children){string tag=b.Tag as string??(string)b.Content;b.Tag=tag;b.Content=L(tag);bool active=tag==(page=="History"?"Activity":page);b.Background=Tone(active?"accentSoft":"raised");b.Foreground=Tone(active?"accent":"ink");b.BorderBrush=Tone("line");b.IsEnabled=!busy||receivingTransfer;AutomationProperties.SetItemStatus(b,active?L("Selected"):"");}AutomationProperties.SetItemStatus(SettingsButton,page=="Settings"?L("Selected"):"");SettingsButton.Background=Tone(page=="Settings"?"accentSoft":"raised");SettingsButton.Foreground=Tone(page=="Settings"?"accent":"ink");SettingsButton.IsEnabled=!busy||receivingTransfer;UpdateBodyWidth();ReceiveActions.Visibility=page=="Receive"?Visibility.Visible:Visibility.Collapsed;ReceivedHistoryButton.IsEnabled=DeviceInfoButton.IsEnabled=!busy;BuildDock();
+    private void Render(){centerHost=null;transition?.Stop();if(transitionView!=null){transitionView.Opacity=1;transitionView.RenderTransform=null;}transition=null;transitionView=null;homeSignalUpdate=null;receiveState=null;receiveHint=null;discoveryHeading=null;Body.Children.Clear();group=null;deviceRows=null;address=null;listen=null;PageTitle.Text=L(page=="History"?"Transfers":page);SelectionSummary.Text=page=="Send"&&files.Count>0?files.Count+" selected":page=="Receive"?L(quickPeer!=""&&quickPeer==peer?"Trusted quick receive":"Approval required"):"";DestinationSurface.Visibility=page=="Send"?Visibility.Visible:Visibility.Collapsed;RailState.Text=busy?"Preparing…":"";RailPercent.Text="";RailProgress.Visibility=Visibility.Collapsed;UpdateTransferRail();foreach(Button b in Nav.Children){string tag=b.Tag as string??(string)b.Content;b.Tag=tag;b.Content=L(tag=="Activity"?"Transfers":tag);bool active=tag==(page=="History"?"Activity":page);b.Background=Tone(active?"accentSoft":"raised");b.Foreground=Tone(active?"accent":"ink");b.BorderBrush=Tone("line");b.IsEnabled=!busy||receivingTransfer||tag=="Activity";AutomationProperties.SetItemStatus(b,active?L("Selected"):"");}AutomationProperties.SetItemStatus(SettingsButton,page=="Settings"?L("Selected"):"");SettingsButton.Background=Tone(page=="Settings"?"accentSoft":"raised");SettingsButton.Foreground=Tone(page=="Settings"?"accent":"ink");SettingsButton.IsEnabled=!busy||receivingTransfer;UpdateWorkspaceLayout();UpdateBodyWidth();if(busy){TransferPanel.Visibility=page=="History"&&centerSection=="Live"?Visibility.Collapsed:Visibility.Visible;Status.Visibility=page=="History"||!receivingTransfer?Visibility.Visible:Visibility.Collapsed;}ReceiveActions.Visibility=page=="Receive"?Visibility.Visible:Visibility.Collapsed;ReceivedHistoryButton.IsEnabled=DeviceInfoButton.IsEnabled=!busy;BuildDock();
         if(page=="Send"){
             if(files.Count==0){
                 var stage=new Grid{MinHeight=Math.Max(340,StageScroll.ActualHeight-48),AllowDrop=true};SizeChangedEventHandler resize=(sender,args)=>{if(stage.IsLoaded)stage.MinHeight=Math.Max(340,args.NewSize.Height-48);};stage.Loaded+=(sender,args)=>{stage.MinHeight=Math.Max(340,StageScroll.ActualHeight-48);StageScroll.SizeChanged+=resize;};stage.Unloaded+=(sender,args)=>StageScroll.SizeChanged-=resize;var dashed=new Microsoft.UI.Xaml.Shapes.Rectangle{Stroke=Tone("line"),StrokeThickness=1,RadiusX=12,RadiusY=12,StrokeDashArray=new DoubleCollection{5,5}};stage.Children.Add(dashed);
@@ -1240,6 +1251,8 @@ public sealed partial class MainWindow : Window
                 BeginCard();
                 Add(Text(files.Count==1?"1 file selected":files.Count+" files selected",18,true));
                 Add(SelectionActions(true));
+                var two=Button("Send to two devices",async(s,e)=>await SendToTwoDevices());
+                two.HorizontalAlignment=HorizontalAlignment.Left;Add(two);
                 foreach(var f in files.ToArray()){Add(new Border{Height=1,Background=Tone("line")});Add(FileRow(f));}
                 EndCard();
             }
@@ -1261,8 +1274,7 @@ public sealed partial class MainWindow : Window
             actions.Unloaded+=(s,e)=>StageScroll.SizeChanged-=ResizeActions;
             actions.Children.Add(Button("Receive via QR · one batch",ShowQr,true));actions.Children.Add(Button("Open folder",(s,e)=>{try{Directory.CreateDirectory(ReceiveDirectory);System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ReceiveDirectory){UseShellExecute=true});}catch(Exception ex){Status.Text=ex.Message;}}));identity.Children.Add(actions);Add(identity);
         }else if(page=="History"){
-            Add(Micro("Received files"));
-            var host=new StackPanel{Spacing=8};Add(host);_ = LoadHistoryPage(host);
+            BuildTransferCenter();
 
         }else{
             if(settingsPage=="Appearance"){
@@ -1285,7 +1297,7 @@ public sealed partial class MainWindow : Window
             EndCard();}
             else if(settingsPage=="Device & trust"){
             SettingsSection("Device & trust");
-            Add(Text("THIS DEVICE",12,true));Add(DeviceCard(alias,"This PC",false,null));Add(Button("Rename device",async(s,e)=>await RenameDevice()));Add(Button("Pair with a QR code",ShowQr));var visibility=new ToggleSwitch{Header=L("Visible to nearby devices"),IsOn=visible,IsEnabled=!busy};visibility.Toggled+=async(s,e)=>{if(busy||visible==visibility.IsOn)return;try{AtomicPreferences.Write(Path.Combine(root,"visibility.txt"),visibility.IsOn.ToString());}catch(Exception ex){Status.Text="Could not save visibility: "+ex.Message;visibility.IsOn=visible;return;}visible=visibility.IsOn;if(visible)await Refresh();else await Work(()=>{if(StopPresence()!=0)throw new IOException("Could not hide device");return "Hidden from nearby devices";});};Add(visibility);Add(Button(showIdentityDetails?"Hide security details":"Security details",(s,e)=>{showIdentityDetails=!showIdentityDetails;Render();}));if(showIdentityDetails){Add(IdentityMosaic(fingerprint));Add(Text(fingerprint,13));Add(Button("Copy identity (advanced)",(s,e)=>{if(fingerprint=="")return;var d=new DataPackage();d.SetText(fingerprint);Clipboard.SetContent(d);Status.Text="Identity copied";}));}
+            Add(Text("THIS DEVICE",12,true));Add(DeviceCard(alias,"This PC",false,null));Add(Button("Rename device",async(s,e)=>await RenameDevice()));Add(Button("Pair with a QR code",ShowQr));var visibility=new ToggleSwitch{Header=L("Visible to nearby devices"),IsOn=visible,IsEnabled=!busy};visibility.Toggled+=async(s,e)=>{if(busy||visible==visibility.IsOn)return;try{AtomicPreferences.Write(Path.Combine(root,"visibility.txt"),visibility.IsOn.ToString());}catch(Exception ex){Status.Text="Could not save visibility: "+ex.Message;visibility.IsOn=visible;return;}visible=visibility.IsOn;if(visible)await Refresh();else await Work(()=>{if(EngineClient.StopPresence()!=0)throw new IOException("Could not hide device");return "Hidden from nearby devices";});};Add(visibility);Add(Button(showIdentityDetails?"Hide security details":"Security details",(s,e)=>{showIdentityDetails=!showIdentityDetails;Render();}));if(showIdentityDetails){Add(IdentityMosaic(fingerprint));Add(Text(fingerprint,13));Add(Button("Copy identity (advanced)",(s,e)=>{if(fingerprint=="")return;var d=new DataPackage();d.SetText(fingerprint);Clipboard.SetContent(d);Status.Text="Identity copied";}));}
             Add(Text("TRUSTED DEVICE",12,true));if(verifiedPeers.Count>0&&peer!=verifiedPeers.Keys.First())Add(Button("Trust QR-connected device",async(s,e)=>await TrustConnected()));Add(Button("Trust a verified device card",Pair));
             var autoSend=new ToggleSwitch{Header="Send on selecting trusted recipient",IsOn=AutoSend,IsEnabled=!busy&&peer!=""};autoSend.Toggled+=(s,e)=>{if(autoSend.IsOn==AutoSend)return;SetPref("automatic-send",autoSend.IsOn?"true":"false");};Add(autoSend);Add(Text("Only an explicitly selected, certificate-pinned recipient can receive automatically initiated sends.",12));Add(Text(peer==""?"No saved device":showIdentityDetails?peer:"One saved device",13));Add(Button("Find nearby devices",async(s,e)=>{SaveForm();page="Send";Render();await RefreshNearby();}));
             if(peer!="")Add(Button("Forget device",async(s,e)=>{if(busy||offerDialog)return;offerDialog=true;try{var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Forget trusted device?",Content="Remove its saved identity. Files already received are not affected.",PrimaryButtonText="Forget",CloseButtonText="Cancel"};if(await ShowStyled(dialog)==ContentDialogResult.Primary)await Work(()=>{Request(new(){["op"]="forget"});peer="";SetPref("quick-peer","");quickPeer="";SetPref("automatic-send","false");return "Device forgotten";});}finally{offerDialog=false;}}));
@@ -1306,8 +1318,8 @@ public sealed partial class MainWindow : Window
         string[] icons={"\uE8A5","\uEB9F","\uE77F","\uE8D2","\uE8B7","\uE71D"};
         RoutedEventHandler[] handlers={Pick,PickMedia,PasteSelection,AddText,PickFolder,PickPackages};
         for(int i=0;i<labels.Length;i++){
-            var tile=Button(labels[i],handlers[i],!compact&&i==0);var content=new StackPanel{Spacing=compact?3:7,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
-            content.Children.Add(new FontIcon{Glyph=icons[i],FontSize=compact?17:22,Foreground=Tone(!compact&&i==0?"accentInk":"ink"),HorizontalAlignment=HorizontalAlignment.Center});var caption=Text(labels[i],compact?12:13,true);if(!compact&&i==0)caption.Foreground=Tone("accentInk");caption.TextAlignment=TextAlignment.Center;content.Children.Add(caption);tile.Content=content;
+            var tile=Button(labels[i],handlers[i]);var content=new StackPanel{Spacing=compact?3:7,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
+            content.Children.Add(new FontIcon{Glyph=icons[i],FontSize=compact?17:22,Foreground=Tone("ink"),HorizontalAlignment=HorizontalAlignment.Center});var caption=Text(labels[i],compact?12:13,true);caption.TextAlignment=TextAlignment.Center;content.Children.Add(caption);tile.Content=content;
             tile.Padding=compact?new Thickness(6,6,6,6):new Thickness(10,14,10,14);tile.HorizontalAlignment=HorizontalAlignment.Stretch;tile.HorizontalContentAlignment=HorizontalAlignment.Stretch;tile.MinHeight=compact?58:88;tile.MinWidth=0;tile.IsEnabled=!busy;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(tile,labels[i]);Grid.SetColumn(tile,i%3);Grid.SetRow(tile,i/3);grid.Children.Add(tile);
         }return grid;

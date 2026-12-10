@@ -1,0 +1,86 @@
+name: Sign Android preview
+on:
+  workflow_dispatch:
+    inputs:
+      unsigned_sha256:
+        description: SHA-256 of the reviewed unsigned Android candidate
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: sign-android-preview-rc2
+  cancel-in-progress: false
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main' && github.repository == '777world/SendNear'
+    environment: android-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v0.4.1-rc.2
+      EXPECTED_SHA: ${{ inputs.unsigned_sha256 }}
+      EXPECTED_SIGNER: ${{ vars.SENDNEAR_RELEASE_SIGNER_SHA256 }}
+      KEY_ALIAS: ${{ vars.SENDNEAR_RELEASE_KEY_ALIAS }}
+    steps:
+      - name: Validate reviewed candidate and previous public signer
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$EXPECTED_SIGNER" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]
+          [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          cd "$RUNNER_TEMP"
+          gh release download "$TAG" --pattern 'SendNear-unsigned-candidate.apk'
+          printf '%s  %s\n' "$EXPECTED_SHA" SendNear-unsigned-candidate.apk | sha256sum -c -
+          gh release download v0.4.1-rc.1 --pattern 'SendNear-0.11.0-Android.apk'
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            sdkmanager 'build-tools;36.0.0'
+          fi
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/apksigner" verify --print-certs SendNear-0.11.0-Android.apk > previous-cert.txt
+          grep -Fx "Signer #1 certificate SHA-256 digest: $EXPECTED_SIGNER" previous-cert.txt
+          "$bt/aapt2" dump badging SendNear-unsigned-candidate.apk > manifest.txt
+          grep -F "package: name='com.sendnear.app' versionCode='13' versionName='0.11.0-rc.2'" manifest.txt
+          grep -Fx "targetSdkVersion:'33'" manifest.txt
+          ! grep -q 'application-debuggable' manifest.txt
+          "$bt/zipalign" -c -P 16 4 SendNear-unsigned-candidate.apk
+      - name: Sign using protected release environment
+        shell: bash
+        env:
+          RELEASE_KEY_B64: ${{ secrets.SENDNEAR_RELEASE_KEYSTORE_B64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.SENDNEAR_RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.SENDNEAR_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          key="$(mktemp)"
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "$RELEASE_KEY_B64" | base64 --decode > "$key"
+          unset RELEASE_KEY_B64
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/apksigner" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:RELEASE_STORE_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD \
+            --v2-signing-enabled true --v3-signing-enabled true \
+            --out SendNear-Android.apk SendNear-unsigned-candidate.apk
+          "$bt/apksigner" verify --verbose --print-certs SendNear-Android.apk > signed-cert.txt
+          grep -Fx 'Verified using v2 scheme (APK Signature Scheme v2): true' signed-cert.txt
+          grep -Fx 'Verified using v3 scheme (APK Signature Scheme v3): true' signed-cert.txt
+          grep -Fx "Signer #1 certificate SHA-256 digest: $EXPECTED_SIGNER" signed-cert.txt
+          [[ "$(grep -c 'certificate SHA-256 digest:' signed-cert.txt)" == 1 ]]
+          "$bt/zipalign" -c -P 16 4 SendNear-Android.apk
+          "$bt/aapt2" dump badging SendNear-Android.apk > signed-manifest.txt
+          cmp manifest.txt signed-manifest.txt
+      - name: Attach verified signed APK to draft only
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]
+          gh release upload "$TAG" SendNear-Android.apk
+          sha256sum SendNear-Android.apk
+          gh release delete-asset "$TAG" SendNear-unsigned-candidate.apk --yes

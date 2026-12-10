@@ -45,7 +45,7 @@ public final class SharedInbox {
         if(!records.edit().putString("destination",tree.toString()).commit())throw new IOException("Cannot save destination");
     }
     static String mime(File file) {
-        String name=file.getName();int i=name.lastIndexOf('.');
+        String name=file.getName();if(name.toLowerCase(Locale.ROOT).endsWith(".apk"))return "application/vnd.android.package-archive";int i=name.lastIndexOf('.');
         String type=i<0?null:MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(i+1).toLowerCase(Locale.ROOT));
         return type==null?"application/octet-stream":type;
     }
@@ -58,7 +58,7 @@ public final class SharedInbox {
         return key;
     }
     private String relativeParent(String key){int first=key.indexOf('/'),last=key.lastIndexOf('/');return last>first?key.substring(first+1,last+1):"";}
-    java.util.ArrayList<File> pendingFiles(){java.util.ArrayList<File> result=new java.util.ArrayList<>();collect(inbox,result,0);return result;}
+    java.util.ArrayList<File> pendingFiles(){java.util.ArrayList<File> result=new java.util.ArrayList<>();try{collect(inbox.getCanonicalFile(),result,0);}catch(IOException ignored){}return result;}
     private void collect(File dir,java.util.ArrayList<File> files,int depth){if(depth>17||files.size()>=100)return;File[] children=dir.listFiles();if(children==null)return;for(File child:children){if(files.size()>=100)break;try{if(child.isDirectory()){if(child.getCanonicalFile().equals(child.getAbsoluteFile()))collect(child,files,depth+1);}else{key(child);files.add(child);}}catch(Exception ignored){}}}
     private static byte[] digest(InputStream in,long size)throws Exception {
         if(in==null)throw new IOException("Cannot read saved file");
@@ -239,8 +239,24 @@ public final class SharedInbox {
         return "Received "+saved+" file(s) · saved to phone";
         }finally{progress=null;}
     }
+    static boolean isApk(JSONObject row) {
+        return row.optString("name").toLowerCase(Locale.ROOT).endsWith(".apk");
+    }
     void open(JSONObject row) throws Exception {
-        Intent intent=new Intent(Intent.ACTION_VIEW);intent.setDataAndType(Uri.parse(row.getString("uri")),row.getString("mime"));
+        if(isApk(row))throw new IOException("Use the explicit Install APK action");
+        launchViewer(row,row.getString("mime"));
+    }
+    void installApk(JSONObject row) throws Exception {
+        if(!isApk(row))throw new IOException("Not a standalone APK");
+        if(!context.getPackageManager().canRequestPackageInstalls())throw new IOException("Installation permission is not enabled");
+        launchViewer(row,"application/vnd.android.package-archive");
+    }
+    private void launchViewer(JSONObject row,String mime)throws Exception{
+        if(!available(row))throw new IOException("Received file is no longer available");
+        Uri uri=Uri.parse(row.getString("uri"));
+        if(!"content".equals(uri.getScheme()))throw new IOException("Unsupported file URI");
+        Intent intent=new Intent(Intent.ACTION_VIEW);intent.setDataAndType(uri,mime);
+        intent.setClipData(ClipData.newRawUri("Received file",uri));
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_ACTIVITY_NEW_TASK);
         context.startActivity(intent);
     }

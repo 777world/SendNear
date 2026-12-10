@@ -16,7 +16,6 @@ tooling/winner-assets/*
 !tooling/winner-assets/ZXing-LICENSE.txt
 apps/android-preview/assets/fonts/
 apps/windows-preview/Assets/Fonts/
-apps/windows-preview/Assets/SendNear.ico
 *.exe
 *.dll
 *.so
@@ -39,5 +38,6 @@ apps/windows-preview/Assets/SendNear.ico
 *.cert
 .env
 .env.*
+!.env.example
 .DS_Store
 Thumbs.db

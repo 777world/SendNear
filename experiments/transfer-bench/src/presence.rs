@@ -56,7 +56,7 @@ impl PresenceConfig {
             id: id.to_owned(),
             name: name.to_owned(),
             addresses,
-            port: 45843,
+            port: crate::config::DEFAULT_CONTROL_PORT,
         }
     }
 }

@@ -56,3 +56,9 @@ The internal candidate passed 39 native regression tests, strict Rust static ana
 ## Downloads
 
 The buttons above point to the current published preview assets. Visit [GitHub Releases](https://github.com/777world/SendNear/releases) for previous versions and release notes.
+
+## Support
+
+Optional contributions help support SendNear development. Donations are not required to transfer files.
+
+[Support via PayPal](https://www.paypal.com/paypalme/aceevisuals)

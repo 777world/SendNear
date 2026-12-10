@@ -168,6 +168,11 @@ async fn quic(bytes: u64) -> Result<Duration> {
 #[cfg(target_os = "android")]
 mod android_bridge;
 mod app_session;
+use sendnear_domain as domain;
+mod application;
+mod config;
+mod infrastructure;
+mod protocol;
 mod control;
 mod discovery;
 mod disk;

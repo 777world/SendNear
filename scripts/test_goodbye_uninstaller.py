@@ -1,8 +1,10 @@
 import ctypes as c, ctypes.wintypes as w, os, subprocess, time, json, winreg
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
-qa=root/'dist/SendNear-Setup-0.4.1-slate-goodbye-qa.exe'
-folder=root/'tooling/installer-slate-goodbye'
+qa=Path(os.environ.get('SENDNEAR_INSTALLER_QA_PATH',str(root/'dist/SendNear-Setup-0.4.1-slate-goodbye-qa.exe'))).resolve(strict=True)
+folder=Path(os.environ.get('SENDNEAR_INSTALLER_QA_INVENTORY',str(root/'tooling/installer-slate-goodbye'))).resolve(strict=True)
+assert qa.parent==(root/'dist').resolve() and qa.name.endswith('-qa.exe')
+assert folder.parent==(root/'tooling').resolve() and folder.name.startswith('installer-')
 d=Path(os.environ['LOCALAPPDATA'])/'Programs/SendNear-Installer-QA'
 assert not d.exists(), 'QA folder occupied'
 subprocess.run([str(qa),'/S'],check=True,timeout=60)

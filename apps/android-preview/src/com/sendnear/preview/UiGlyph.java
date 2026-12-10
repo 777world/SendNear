@@ -31,6 +31,9 @@ final class UiGlyph extends View {
         case "qr":for(int[] a:new int[][]{{3,3},{14,3},{3,14}}){c.drawRect(a[0],a[1],a[0]+7,a[1]+7,p);c.drawPoint(a[0]+3.5f,a[1]+3.5f,p);}path(c,14,14,14,17,18,17,18,21,21,21);path(c,21,14,21,17);break;
         case "refresh":c.drawArc(4,4,20,20,-75,300,false,p);path(c,21,3,21,10,14,10);break;
         case "sun":c.drawCircle(12,12,4,p);for(int i=0;i<8;i++){double a=i*Math.PI/4;c.drawLine(12+(float)Math.cos(a)*7,12+(float)Math.sin(a)*7,12+(float)Math.cos(a)*10,12+(float)Math.sin(a)*10,p);}break;
+        case "paypal":{path(c,6,20,9,4,15,4);c.drawArc(10,4,20,12,-90,180,false,p);path(c,15,12,8,12);break;}
+        case "shield":path(c,12,3,20,6,19,14,16,18,12,21,8,18,5,14,4,6,12,3);path(c,8,12,11,15,16,9);break;
+        case "external":path(c,14,4,20,4,20,10);path(c,20,4,10,14);path(c,10,5,4,5,4,20,19,20,19,14);break;
         case "share":path(c,12,16,12,3,8,7);path(c,12,3,16,7);path(c,5,11,5,21,19,21,19,11);break;
         case "plus":path(c,5,12,19,12);path(c,12,5,12,19);break;
         default: c.drawCircle(12,12,8,p);

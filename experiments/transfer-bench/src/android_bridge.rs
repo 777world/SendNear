@@ -164,9 +164,8 @@ pub extern "system" fn Java_com_sendnear_preview_Engine_receiveNative(
     let result=catch_unwind(AssertUnwindSafe(||->Result<String>{
         let root:String=env.get_string(&root)?.into();
         let request:String=env.get_string(&request)?.into();
-        if request.len()>32768{return Err("Request too large".into());}
-        let parsed:serde_json::Value=serde_json::from_str(&request)?;
-        if parsed["op"]!="offer_accept"{return Err("Destination requires an approved offer".into());}
+        let parsed=crate::application::commands::Request::parse(&request)?;
+        if !parsed.destination_allowed(){return Err("Destination requires an approved offer".into());}
         if RUNNING.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err(){return Err("engine busy".into());}
         let _busy=Busy;
         let _scope=super::android_destination::Scope::enter(&env,&destination)?;

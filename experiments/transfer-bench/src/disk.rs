@@ -13,15 +13,14 @@ use tokio::{
 };
 const BLOCK: usize = 256 * 1024;
 
-// Size-adaptive bounded transfer buffers. Two buffers are sufficient to
-// overlap asynchronous disk and transport operations without a task queue.
-// Keep small transfers cheap and cap explicit buffer memory at 2 MiB.
-fn transfer_block(size: u64) -> usize {
-    match size {
-        0..=262144 => size.max(1) as usize,
-        262145..=16777215 => BLOCK,
-        16777216..=268435455 => 2 * BLOCK,
-        _ => 4 * BLOCK,
+use sendnear_domain::resources::{MAX_BLOCK, StreamPolicy};
+fn stream_policy(size: u64) -> StreamPolicy {
+    StreamPolicy::new(size, super::progress::stream_parallel())
+}
+struct Telemetry;
+impl Drop for Telemetry {
+    fn drop(&mut self) {
+        super::progress::stream_resources(0, 0);
     }
 }
 type Digest = [u8; 32];
@@ -73,9 +72,21 @@ async fn hash_exact<R: AsyncRead + Unpin>(file: &mut R, size: u64) -> Result<Dig
     hash_exact_report(file, size, |_| {}).await
 }
 
-async fn hash_exact_report<R: AsyncRead + Unpin>(file: &mut R, size: u64, mut report: impl FnMut(u64) + Send) -> Result<Digest> {
+async fn hash_exact_report<R: AsyncRead + Unpin>(
+    file: &mut R,
+    size: u64,
+    report: impl FnMut(u64) + Send,
+) -> Result<Digest> {
+    let mut block = vec![0; size.clamp(1, BLOCK as u64) as usize];
+    hash_with_buffer(file, size, &mut block, report).await
+}
+async fn hash_with_buffer<R: AsyncRead + Unpin>(
+    file: &mut R,
+    size: u64,
+    block: &mut [u8],
+    mut report: impl FnMut(u64) + Send,
+) -> Result<Digest> {
     let mut h = blake3::Hasher::new();
-    let mut block = vec![0; BLOCK];
     // Hash exactly the declared length. A concurrently growing source must
     // not make hashing unbounded, and a truncated source must not be accepted.
     let mut left = size;
@@ -118,7 +129,7 @@ pub(super) async fn send_open_file<W: AsyncWrite + Unpin>(
     expected: Digest,
     report: impl FnMut(u64) + Send,
 ) -> Result<()> {
-    send_buffered(stream,file,size,expected,report,transfer_block(size)).await
+    send_buffered(stream, file, size, expected, report, stream_policy(size)).await
 }
 
 async fn send_buffered<W: AsyncWrite + Unpin>(
@@ -127,38 +138,52 @@ async fn send_buffered<W: AsyncWrite + Unpin>(
     size: u64,
     expected: Digest,
     mut report: impl FnMut(u64) + Send,
-    capacity: usize,
+    policy: StreamPolicy,
 ) -> Result<()> {
-    debug_assert!((1..=4*BLOCK).contains(&capacity));
+    let mut policy = policy;
+    let capacity = policy.ceiling();
+    debug_assert!((1..=MAX_BLOCK).contains(&capacity));
     if file.metadata().await?.len() != size {
         return Err("source length changed".into());
     }
     let mut block = vec![0; capacity];
-    let mut next = vec![0; capacity];
+    let mut next = vec![0; if size > capacity as u64 { capacity } else { 0 }];
+    let _telemetry = Telemetry;
+    super::progress::stream_resources(policy.block(), block.len() + next.len());
+    let parallel = super::progress::stream_parallel();
     let mut h = blake3::Hasher::new();
     let mut left = size;
-    let mut n = left.min(capacity as u64) as usize;
+    let mut n = left.min(policy.block() as u64) as usize;
     if n != 0 {
         file.read_exact(&mut block[..n]).await?;
     }
     while n != 0 {
         h.update(&block[..n]);
         left -= n as u64;
-        let upcoming = left.min(capacity as u64) as usize;
+        let upcoming = left.min(policy.block() as u64) as usize;
+        super::progress::pace_stream(n).await;
+        let started = Instant::now();
         // No detached workers: both futures are scoped to this transfer.
         // Backpressure permits only one read ahead; byte order is unchanged.
-        tokio::try_join!(
-            async { stream.write_all(&block[..n]).await },
-            async {
-                if upcoming != 0 {
-                    file.read_exact(&mut next[..upcoming]).await?;
-                }
-                Ok::<(), std::io::Error>(())
-            },
-        )?;
+        tokio::try_join!(async { stream.write_all(&block[..n]).await }, async {
+            if upcoming != 0 {
+                file.read_exact(&mut next[..upcoming]).await?;
+            }
+            Ok::<(), std::io::Error>(())
+        },)?;
         report(n as u64);
-        std::mem::swap(&mut block, &mut next);
+        let old = policy.block();
+        policy.observe(n, started.elapsed());
+        if policy.block() != old {
+            super::progress::stream_resources(policy.block(), block.len() + next.len());
+        }
+        if upcoming != 0 {
+            std::mem::swap(&mut block, &mut next);
+        }
         n = upcoming;
+        if parallel && n != 0 {
+            tokio::task::yield_now().await;
+        }
     }
     if file.read(&mut block[..1]).await? != 0 {
         return Err("source grew".into());
@@ -202,7 +227,16 @@ pub(super) async fn receive_report_verified<R: AsyncRead + Unpin>(
     report: impl FnMut(u64) + Send,
     finalization: impl FnMut(ReceivePhase) + Send,
 ) -> Result<Digest> {
-    receive_buffered(stream,path,size,expected,report,finalization,transfer_block(size)).await
+    receive_buffered(
+        stream,
+        path,
+        size,
+        expected,
+        report,
+        finalization,
+        stream_policy(size),
+    )
+    .await
 }
 
 // Create synchronously before arming ownership cleanup. A cancelled async open
@@ -227,7 +261,16 @@ pub(super) async fn receive_open_verified<R: AsyncRead + Unpin>(
     report: impl FnMut(u64) + Send,
     finalization: impl FnMut(ReceivePhase) + Send,
 ) -> Result<Digest> {
-    receive_open_buffered(stream,file,size,expected,report,finalization,transfer_block(size)).await
+    receive_open_buffered(
+        stream,
+        file,
+        size,
+        expected,
+        report,
+        finalization,
+        stream_policy(size),
+    )
+    .await
 }
 
 async fn receive_buffered<R: AsyncRead + Unpin>(
@@ -237,10 +280,10 @@ async fn receive_buffered<R: AsyncRead + Unpin>(
     expected: Digest,
     report: impl FnMut(u64) + Send,
     finalization: impl FnMut(ReceivePhase) + Send,
-    capacity: usize,
+    policy: StreamPolicy,
 ) -> Result<Digest> {
     let file = create_receive_file(path)?;
-    receive_open_buffered(stream,file,size,expected,report,finalization,capacity).await
+    receive_open_buffered(stream, file, size, expected, report, finalization, policy).await
 }
 
 async fn receive_open_buffered<R: AsyncRead + Unpin>(
@@ -250,35 +293,50 @@ async fn receive_open_buffered<R: AsyncRead + Unpin>(
     expected: Digest,
     mut report: impl FnMut(u64) + Send,
     mut finalization: impl FnMut(ReceivePhase) + Send,
-    capacity: usize,
+    policy: StreamPolicy,
 ) -> Result<Digest> {
-    debug_assert!((1..=4*BLOCK).contains(&capacity));
+    let mut policy = policy;
+    let capacity = policy.ceiling();
+    debug_assert!((1..=MAX_BLOCK).contains(&capacity));
     let mut block = vec![0; capacity];
-    let mut next = vec![0; capacity];
+    let mut next = vec![0; if size > capacity as u64 { capacity } else { 0 }];
+    let _telemetry = Telemetry;
+    super::progress::stream_resources(policy.block(), block.len() + next.len());
+    let parallel = super::progress::stream_parallel();
     let mut h = blake3::Hasher::new();
     let mut left = size;
-    let mut n = left.min(capacity as u64) as usize;
+    let mut n = left.min(policy.block() as u64) as usize;
     if n != 0 {
         stream.read_exact(&mut block[..n]).await?;
     }
     while n != 0 {
         h.update(&block[..n]);
         left -= n as u64;
-        let upcoming = left.min(capacity as u64) as usize;
-        tokio::try_join!(
-            async { file.write_all(&block[..n]).await },
-            async {
-                if upcoming != 0 {
-                    stream.read_exact(&mut next[..upcoming]).await?;
-                }
-                Ok::<(), std::io::Error>(())
-            },
-        )?;
+        let upcoming = left.min(policy.block() as u64) as usize;
+        let started = Instant::now();
+        tokio::try_join!(async { file.write_all(&block[..n]).await }, async {
+            if upcoming != 0 {
+                stream.read_exact(&mut next[..upcoming]).await?;
+            }
+            Ok::<(), std::io::Error>(())
+        },)?;
         report(n as u64);
-        std::mem::swap(&mut block, &mut next);
+        let old = policy.block();
+        policy.observe(n, started.elapsed());
+        if policy.block() != old {
+            super::progress::stream_resources(policy.block(), block.len() + next.len());
+        }
+        if upcoming != 0 {
+            std::mem::swap(&mut block, &mut next);
+        }
         n = upcoming;
+        if parallel && n != 0 {
+            tokio::task::yield_now().await;
+        }
     }
     verify(expected, *h.finalize().as_bytes())?;
+    drop(next);
+    super::progress::stream_resources(policy.block(), block.len());
     finalization(ReceivePhase::Syncing);
     file.flush().await?;
     file.sync_all().await?;
@@ -288,9 +346,10 @@ async fn receive_open_buffered<R: AsyncRead + Unpin>(
     if file.metadata().await?.len() != size {
         return Err("file length mismatch".into());
     }
-    let actual = hash_exact_report(&mut file, size, |n| {
+    let actual = hash_with_buffer(&mut file, size, &mut block, |n| {
         finalization(ReceivePhase::VerifiedBytes(n))
-    }).await?;
+    })
+    .await?;
     verify(expected, actual)?;
     Ok(actual)
 }
@@ -439,58 +498,99 @@ mod exact_hash_tests {
     #[tokio::test]
     #[ignore = "explicit disk throughput benchmark"]
     async fn measured_buffer_matrix() -> Result<()> {
-        let dir=std::env::current_dir()?.join(format!("buffer-qa-{}-{}",std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()));
+        let dir = std::env::current_dir()?.join(format!(
+            "buffer-qa-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
         tokio::fs::create_dir(&dir).await?;
         struct Cleanup(PathBuf);
         impl Drop for Cleanup {
-            fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
         }
-        let _cleanup=Cleanup(dir.clone());
-        let size=256*1048576;
-        let src=dir.join("source.bin");
-        let digest=fixture(&src,size).await?;
-        println!("run,buffer_kib,bytes,payload_and_handshake_s,sync_s,readback_and_ack_s,total_s,mib_s,result");
+        let _cleanup = Cleanup(dir.clone());
+        let size = 256 * 1048576;
+        let src = dir.join("source.bin");
+        let digest = fixture(&src, size).await?;
+        println!(
+            "run,buffer_kib,bytes,payload_and_handshake_s,sync_s,readback_and_ack_s,total_s,mib_s,result"
+        );
         for run in 0..3 {
             for offset in 0..3 {
-                let capacity=BLOCK << ((run+offset)%3);
-                let dst=dir.join(format!("{run}-{capacity}.bin"));
-                let (cc,sc)=tls_configs()?;
-                let listener=TcpListener::bind("127.0.0.1:0").await?;
-                let addr=listener.local_addr()?;
-                let acceptor=tokio_rustls::TlsAcceptor::from(Arc::new(sc));
-                let connector=tokio_rustls::TlsConnector::from(Arc::new(cc));
-                let start=Instant::now();
-                let server=async {
-                    let (socket,_)=listener.accept().await?;
-                    let mut stream=acceptor.accept(socket).await?;
-                    let mut synced_at=None;
-                    let mut verify_at=None;
-                    let actual=receive_buffered(&mut stream,&dst,size,digest,|_|{},|phase|{
-                        match phase {
-                            ReceivePhase::Syncing => synced_at=Some(Instant::now()),
-                            ReceivePhase::Verifying(_) => verify_at=Some(Instant::now()),
+                let capacity = BLOCK << ((run + offset) % 3);
+                let dst = dir.join(format!("{run}-{capacity}.bin"));
+                let (cc, sc) = tls_configs()?;
+                let listener = TcpListener::bind("127.0.0.1:0").await?;
+                let addr = listener.local_addr()?;
+                let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(sc));
+                let connector = tokio_rustls::TlsConnector::from(Arc::new(cc));
+                let start = Instant::now();
+                let server = async {
+                    let (socket, _) = listener.accept().await?;
+                    let mut stream = acceptor.accept(socket).await?;
+                    let mut synced_at = None;
+                    let mut verify_at = None;
+                    let actual = receive_buffered(
+                        &mut stream,
+                        &dst,
+                        size,
+                        digest,
+                        |_| {},
+                        |phase| match phase {
+                            ReceivePhase::Syncing => synced_at = Some(Instant::now()),
+                            ReceivePhase::Verifying(_) => verify_at = Some(Instant::now()),
                             ReceivePhase::VerifiedBytes(_) => {}
-                        }
-                    },capacity).await?;
+                        },
+                        StreamPolicy::fixed(capacity),
+                    )
+                    .await?;
                     stream.write_all(&actual).await?;
                     stream.flush().await?;
-                    Ok::<_,Box<dyn std::error::Error+Send+Sync>>((synced_at.ok_or("missing sync timestamp")?,verify_at.ok_or("missing verify timestamp")?))
+                    Ok::<_, Box<dyn std::error::Error + Send + Sync>>((
+                        synced_at.ok_or("missing sync timestamp")?,
+                        verify_at.ok_or("missing verify timestamp")?,
+                    ))
                 };
-                let client=async {
-                    let mut stream=connector.connect(ServerName::try_from("localhost")?,TcpStream::connect(addr).await?).await?;
-                    send_buffered(&mut stream,File::open(&src).await?,size,digest,|_|{},capacity).await?;
-                    let mut actual=[0;32];stream.read_exact(&mut actual).await?;
-                    verify(digest,actual)
+                let client = async {
+                    let mut stream = connector
+                        .connect(
+                            ServerName::try_from("localhost")?,
+                            TcpStream::connect(addr).await?,
+                        )
+                        .await?;
+                    send_buffered(
+                        &mut stream,
+                        File::open(&src).await?,
+                        size,
+                        digest,
+                        |_| {},
+                        StreamPolicy::fixed(capacity),
+                    )
+                    .await?;
+                    let mut actual = [0; 32];
+                    stream.read_exact(&mut actual).await?;
+                    verify(digest, actual)
                 };
-                let ((sync,verify_at),())=tokio::time::timeout(Duration::from_secs(300),async{
-                    tokio::try_join!(server,client)
-                }).await??;
-                let end=Instant::now();
-                let total=end.duration_since(start).as_secs_f64();
-                println!("{},{},{},{:.6},{:.6},{:.6},{:.6},{:.2},verified",run+1,capacity/1024,size,
-                    sync.duration_since(start).as_secs_f64(),verify_at.duration_since(sync).as_secs_f64(),
-                    end.duration_since(verify_at).as_secs_f64(),total,size as f64/1048576.0/total);
+                let ((sync, verify_at), ()) =
+                    tokio::time::timeout(Duration::from_secs(300), async {
+                        tokio::try_join!(server, client)
+                    })
+                    .await??;
+                let end = Instant::now();
+                let total = end.duration_since(start).as_secs_f64();
+                println!(
+                    "{},{},{},{:.6},{:.6},{:.6},{:.6},{:.2},verified",
+                    run + 1,
+                    capacity / 1024,
+                    size,
+                    sync.duration_since(start).as_secs_f64(),
+                    verify_at.duration_since(sync).as_secs_f64(),
+                    end.duration_since(verify_at).as_secs_f64(),
+                    total,
+                    size as f64 / 1048576.0 / total
+                );
                 tokio::fs::remove_file(dst).await?;
             }
         }
@@ -499,19 +599,23 @@ mod exact_hash_tests {
 
     #[test]
     fn transfer_buffer_policy_is_bounded() {
-        assert_eq!(transfer_block(0), 1);
-        assert_eq!(transfer_block(1), 1);
-        assert_eq!(transfer_block(262145), BLOCK);
-        assert_eq!(transfer_block(16 * 1048576), 2 * BLOCK);
-        assert_eq!(transfer_block(256 * 1048576), 4 * BLOCK);
-        assert_eq!(transfer_block(u64::MAX), 4 * BLOCK);
+        assert_eq!(stream_policy(0).ceiling(), 1);
+        assert_eq!(stream_policy(1).ceiling(), 1);
+        assert_eq!(stream_policy(262145).ceiling(), BLOCK);
+        assert_eq!(stream_policy(16 * 1048576).ceiling(), 2 * BLOCK);
+        assert_eq!(stream_policy(256 * 1048576).ceiling(), 4 * BLOCK);
+        assert_eq!(stream_policy(u64::MAX).ceiling(), 4 * BLOCK);
     }
 
     #[tokio::test]
     async fn pipelined_disk_roundtrip_preserves_tail_and_empty() {
         let dir = std::env::temp_dir().join(format!(
-            "sendnear-pipeline-{}-{}", std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            "sendnear-pipeline-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         tokio::fs::create_dir(&dir).await.unwrap();
         for size in [0, 1, (BLOCK * 3 + 19) as u64, 16 * 1048576 + 3] {
@@ -526,53 +630,89 @@ mod exact_hash_tests {
             tokio::try_join!(
                 async { send_report(&mut a, &src, size, digest, |n| sent += n).await },
                 async {
-                    receive_report_verified(&mut b, &dst, size, digest, |n| received += n, |event| {
-                        match event {
-                            ReceivePhase::Syncing => { assert_eq!(phase, 0); phase = 1; }
-                            ReceivePhase::Verifying(total) => { assert_eq!(phase, 1); assert_eq!(total, size); phase = 2; }
-                            ReceivePhase::VerifiedBytes(n) => { assert_eq!(phase, 2); verified += n; }
-                        }
-                    }).await?;
+                    receive_report_verified(
+                        &mut b,
+                        &dst,
+                        size,
+                        digest,
+                        |n| received += n,
+                        |event| match event {
+                            ReceivePhase::Syncing => {
+                                assert_eq!(phase, 0);
+                                phase = 1;
+                            }
+                            ReceivePhase::Verifying(total) => {
+                                assert_eq!(phase, 1);
+                                assert_eq!(total, size);
+                                phase = 2;
+                            }
+                            ReceivePhase::VerifiedBytes(n) => {
+                                assert_eq!(phase, 2);
+                                verified += n;
+                            }
+                        },
+                    )
+                    .await?;
                     Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
                 },
-            ).unwrap();
+            )
+            .unwrap();
             assert_eq!((sent, received, verified, phase), (size, size, size, 2));
-            assert_eq!(tokio::fs::read(&src).await.unwrap(), tokio::fs::read(&dst).await.unwrap());
+            assert_eq!(
+                tokio::fs::read(&src).await.unwrap(),
+                tokio::fs::read(&dst).await.unwrap()
+            );
         }
         tokio::fs::remove_dir_all(dir).await.unwrap();
     }
 
     #[tokio::test]
     async fn exclusive_receive_creation_preserves_existing_file() {
-        let dir=std::env::temp_dir().join(format!("sendnear-exclusive-{}",super::super::app_session::nonce().unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "sendnear-exclusive-{}",
+            super::super::app_session::nonce().unwrap()
+        ));
         std::fs::create_dir(&dir).unwrap();
-        let target=dir.join("stage");
-        std::fs::write(&target,b"existing").unwrap();
+        let target = dir.join("stage");
+        std::fs::write(&target, b"existing").unwrap();
         assert!(create_receive_file(&target).is_err());
-        assert_eq!(std::fs::read(&target).unwrap(),b"existing");
+        assert_eq!(std::fs::read(&target).unwrap(), b"existing");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
     async fn readback_uses_original_open_file_after_path_change() {
-        let dir=std::env::temp_dir().join(format!("sendnear-readback-{}",super::super::app_session::nonce().unwrap()));
+        let dir = std::env::temp_dir().join(format!(
+            "sendnear-readback-{}",
+            super::super::app_session::nonce().unwrap()
+        ));
         std::fs::create_dir(&dir).unwrap();
-        let target=dir.join("stage");let moved=dir.join("original");
-        let file=create_receive_file(&target).unwrap();
-        let expected=*blake3::hash(b"abc").as_bytes();
-        let mut input=&b"abc"[..];
-        let mut swapped=false;
-        let actual=receive_open_verified(&mut input,file,3,expected,|_|{},|phase|{
-            if matches!(phase,ReceivePhase::Verifying(_)) {
-                std::fs::rename(&target,&moved).unwrap();
-                std::fs::write(&target,b"bad").unwrap();
-                swapped=true;
-            }
-        }).await.unwrap();
+        let target = dir.join("stage");
+        let moved = dir.join("original");
+        let file = create_receive_file(&target).unwrap();
+        let expected = *blake3::hash(b"abc").as_bytes();
+        let mut input = &b"abc"[..];
+        let mut swapped = false;
+        let actual = receive_open_verified(
+            &mut input,
+            file,
+            3,
+            expected,
+            |_| {},
+            |phase| {
+                if matches!(phase, ReceivePhase::Verifying(_)) {
+                    std::fs::rename(&target, &moved).unwrap();
+                    std::fs::write(&target, b"bad").unwrap();
+                    swapped = true;
+                }
+            },
+        )
+        .await
+        .unwrap();
         assert!(swapped);
-        assert_eq!(actual,expected);
-        assert_eq!(std::fs::read(&moved).unwrap(),b"abc");
-        assert_eq!(std::fs::read(&target).unwrap(),b"bad");
+        assert_eq!(actual, expected);
+        assert_eq!(std::fs::read(&moved).unwrap(), b"abc");
+        assert_eq!(std::fs::read(&target).unwrap(), b"bad");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -580,9 +720,15 @@ mod exact_hash_tests {
     async fn accepts_exact_and_empty_inputs() {
         let bytes = vec![42u8; BLOCK + 17];
         let mut input = bytes.as_slice();
-        assert_eq!(hash_exact(&mut input, bytes.len() as u64).await.unwrap(), *blake3::hash(&bytes).as_bytes());
+        assert_eq!(
+            hash_exact(&mut input, bytes.len() as u64).await.unwrap(),
+            *blake3::hash(&bytes).as_bytes()
+        );
         let mut empty = &b""[..];
-        assert_eq!(hash_exact(&mut empty, 0).await.unwrap(), *blake3::hash(b"").as_bytes());
+        assert_eq!(
+            hash_exact(&mut empty, 0).await.unwrap(),
+            *blake3::hash(b"").as_bytes()
+        );
     }
 
     #[tokio::test]
@@ -592,7 +738,9 @@ mod exact_hash_tests {
         let mut long = &b"abcd"[..];
         assert!(hash_exact(&mut long, 3).await.is_err());
         let mut endless = tokio::io::repeat(42);
-        let result = tokio::time::timeout(Duration::from_secs(2), hash_exact(&mut endless, 1)).await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(2), hash_exact(&mut endless, 1))
+            .await
+            .unwrap();
         assert!(result.is_err());
     }
 }
