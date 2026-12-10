@@ -9,24 +9,24 @@
 <p align="center">Send files directly between Windows PCs and Android phones. No cloud account required.</p>
 
 <p align="center">
-  <a href="https://github.com/777world/SendNear/releases/download/v0.4.1-rc.1/SendNear-0.4.1-Windows-x64.exe">
+  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Setup-0.4.2.exe">
     <img src="https://img.shields.io/badge/Download_for_PC-Windows_installer-238636?style=for-the-badge&logo=windows&logoColor=white" alt="Download SendNear for Windows PC">
   </a>
   &nbsp;
-  <a href="https://github.com/777world/SendNear/releases/download/v0.4.1-rc.1/SendNear-0.11.0-Android.apk">
+  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Android.apk">
     <img src="https://img.shields.io/badge/Download_for_phone-Android_APK-30363d?style=for-the-badge&logo=android&logoColor=white" alt="Download SendNear for Android phone">
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/777world/SendNear/releases/tag/v0.4.1-rc.1"><img src="https://img.shields.io/badge/release-v0.4.1--rc.1-64748b" alt="Preview release v0.4.1-rc.1"></a>
+  <a href="https://github.com/777world/SendNear/releases/tag/v0.4.2"><img src="https://img.shields.io/badge/release-v0.4.2-64748b" alt="Release v0.4.2"></a>
   <a href="https://github.com/777world/SendNear/actions/workflows/ci.yml"><img src="https://github.com/777world/SendNear/actions/workflows/ci.yml/badge.svg?branch=main" alt="Source checks"></a>
 </p>
 
 <p align="center"><sub>Windows x64 | Android ARM64 and x86-64</sub></p>
 <p align="center">
-  <a href="https://github.com/777world/SendNear/releases/tag/v0.4.1-rc.1">Release notes</a>
-  | <a href="https://github.com/777world/SendNear/releases/download/v0.4.1-rc.1/SHA256SUMS.txt">SHA-256 checksums</a>
+  <a href="https://github.com/777world/SendNear/releases/tag/v0.4.2">Release notes</a>
+  | <a href="https://github.com/777world/SendNear/releases/tag/v0.4.2">SHA-256 checksums</a>
   | <a href="docs/BUILD.md">Build instructions</a>
   | <a href="docs/VERIFICATION.md">Verification</a>
   | <a href="SECURITY.md">Security</a>
@@ -34,9 +34,9 @@
 
 ---
 
-**Preview release - not yet a stable production release.** The Windows installer is not Authenticode-signed and may display a Windows publisher warning. The Android APK is signed with the dedicated SendNear release key, but this preview has not completed final runtime testing on physical devices.
+**Official release: Windows 0.4.2 and Android 0.11.1.** The Windows installer is not Authenticode-signed and may display a Windows publisher warning. The Android APK is signed with the dedicated SendNear release key. New Android recovery and concurrent sending still need physical-device acceptance testing.
 
-The Android preview uses a separate application ID (`com.sendnear.app`). It installs separately from internal builds; existing app preferences and trusted-device records do not migrate automatically.
+The public Android application uses a separate application ID (`com.sendnear.app`). It installs separately from internal builds; existing app preferences and trusted-device records do not migrate automatically.
 
 ## What SendNear does
 
@@ -55,7 +55,7 @@ The internal candidate passed 39 native regression tests, strict Rust static ana
 
 ## Downloads
 
-The buttons above point to the current published preview assets. Visit [GitHub Releases](https://github.com/777world/SendNear/releases) for previous versions and release notes.
+The buttons above point to the current official release assets. Visit [GitHub Releases](https://github.com/777world/SendNear/releases) for release notes and SHA-256 checksums.
 
 ## Support
 
