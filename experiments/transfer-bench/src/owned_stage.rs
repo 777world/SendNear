@@ -78,7 +78,7 @@ fn set_info(file:&File,class:i32,buffer:*mut std::ffi::c_void,len:u32)->std::io:
     }else{Ok(())}
 }
 #[cfg(windows)]
-fn rename_handle(file:&File,dest:&Path)->Result<()> {
+pub(super) fn rename_handle(file:&File,dest:&Path)->Result<()> {
     use std::{mem::{offset_of,size_of},os::windows::ffi::OsStrExt};
     #[repr(C)]
     struct RenameInfo{replace:u32,root:isize,len:u32,name:[u16;1]}

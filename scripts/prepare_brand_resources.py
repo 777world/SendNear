@@ -1,59 +1,63 @@
-"""Derive Android header vectors from hash-verified official outlined lockups.
-Launcher XML comes from the original kit. No replacement artwork."""
-from pathlib import Path
-import hashlib,re,xml.etree.ElementTree as ET
+"""Fail-closed verification of the owner-approved monochrome asset overlay.
+
+The supplied vectors preserve nested transforms and even-odd paths. Do not
+regenerate them with the former lossy SVG converter or normalize their bytes.
+"""
+from pathlib import Path, PurePosixPath
+import hashlib,json,stat,xml.etree.ElementTree as ET
 ROOT=Path(__file__).resolve().parent.parent
-BRAND=ROOT/"branding/approved-vector"
+MANIFEST=ROOT/"branding/approved-vector-sha256.json"
+MANIFEST_SHA256="38ea6294a3c7a7e47f9ff3b6020fac1b6b84fa10cc5b155de49b32d85adb29a0"
+NS="{http://schemas.android.com/apk/res/android}"
 RES=ROOT/"apps/android-preview/res"
-NS="http://schemas.android.com/apk/res/android"
-ET.register_namespace("android",NS)
-def attr(**kw):return {"{"+NS+"}"+k:str(v) for k,v in kw.items()}
-def convert(source,dest):
-    svg=ET.parse(source).getroot()
-    v=ET.Element("vector",attr(width="736dp",height="144dp",viewportWidth=736,viewportHeight=144))
-    def walk(node,parent,inherited=None):
-        a=dict(inherited or {});a.update(node.attrib);kind=node.tag.split("}")[-1]
-        if kind=="g":
-            tr=node.get("transform","")
-            t=re.search(r"translate\(([^)]+)\)",tr);s=re.search(r"scale\(([^)]+)\)",tr)
-            xy=t.group(1).split() if t else ["0","0"];sc=s.group(1).split() if s else ["1","1"]
-            if len(xy)==1:xy.append("0")
-            if len(sc)==1:sc.append(sc[0])
-            g=ET.SubElement(parent,"group",attr(translateX=xy[0],translateY=xy[1],scaleX=sc[0],scaleY=sc[1]))
-            for child in node:walk(child,g,{k:a[k] for k in ["fill","stroke"] if k in a})
-        elif kind=="path":
-            p=parent
-            if node.get("transform"):
-                m=re.fullmatch(r"translate\(([^ ]+) ([^)]+)\)",node.get("transform"))
-                if not m:raise ValueError("Unexpected path transform")
-                p=ET.SubElement(parent,"group",attr(translateX=m[1],translateY=m[2]))
-            fill=a.get("fill","none")
-            attrs=attr(pathData=node.attrib["d"],fillColor="#00000000" if fill=="none" else fill)
-            if a.get("stroke","none")!="none":
-                attrs.update(attr(strokeColor=a["stroke"],strokeWidth=a.get("stroke-width","1"),strokeLineCap=a.get("stroke-linecap","butt"),strokeLineJoin=a.get("stroke-linejoin","miter")))
-            ET.SubElement(p,"path",attrs)
-        else:raise ValueError("Unsupported SVG node "+kind)
-    for child in svg:walk(child,v)
-    ET.ElementTree(v).write(dest,encoding="utf-8",xml_declaration=True)
+def digest(data):return hashlib.sha256(data).hexdigest()
+def checked_file(relative):
+    rel=PurePosixPath(relative)
+    if rel.is_absolute() or any(part in ("..",".") for part in rel.parts) or rel.as_posix()!=relative:
+        raise RuntimeError("Invalid brand path")
+    p=ROOT
+    for part in rel.parts:
+        p=p/part
+        s=p.lstat()
+        if p.is_symlink() or getattr(s,"st_file_attributes",0)&0x400:
+            raise RuntimeError("Linked brand path: "+relative)
+    if not stat.S_ISREG(s.st_mode):raise RuntimeError("Not a regular brand file: "+relative)
+    return p
+def verify_overlay():
+    data=checked_file("branding/approved-vector-sha256.json").read_bytes()
+    if digest(data)!=MANIFEST_SHA256:raise RuntimeError("Approved branding manifest mismatch")
+    expected=json.loads(data)
+    if len(expected)!=31:raise RuntimeError("Approved brand inventory mismatch")
+    for relative,sha in expected.items():
+        if digest(checked_file(relative).read_bytes())!=sha:
+            raise RuntimeError("Approved branding asset mismatch: "+relative)
+    for name in ("dark","light"):
+        master=ROOT/f"branding/approved-vector/lockup-horizontal-{name}.svg"
+        copy=ROOT/f"apps/windows-preview/Assets/lockup-horizontal-{name}.svg"
+        if master.read_bytes()!=copy.read_bytes():raise RuntimeError("Windows lockup differs from master")
+        mark=ROOT/f"apps/windows-preview/Assets/request-mark-{name}.svg"
+        symbol=ROOT/f"branding/approved-vector/symbol-{name}.svg"
+        # Request marks have separately approved framing; both remain independently pinned.
+        v=ET.parse(RES/"drawable"/f"sendnear_lockup_{name}.xml").getroot()
+        if (v.attrib[NS+"viewportWidth"],v.attrib[NS+"viewportHeight"])!=("740","158") or not any(p.get(NS+"fillType")=="evenOdd" for p in v.iter("path")):
+            raise RuntimeError("Approved lockup geometry mismatch")
+    return expected
+def notification_bytes():
+    # Square 24dp alpha-only system icon. Center the approved 208x148
+    # white request artwork in a 208x208 viewbox without scaling either axis.
+    data=(RES/"drawable/sendnear_request_mark.xml").read_bytes()
+    for old,new in ((b'android:width="208dp"',b'android:width="24dp"'),(b'android:height="148dp"',b'android:height="24dp"'),(b'android:viewportHeight="148"',b'android:viewportHeight="208"'),(b'android:translateY="-53"',b'android:translateY="-23"')):
+        if data.count(old)!=1:raise RuntimeError("Unexpected notification source geometry")
+        data=data.replace(old,new,1)
+    return data
 def main():
-    for name,digest in [
-        ("dark","65cfc883bdff6a5a2bb8ac887e26f2282267f088bc6d43eb1a7a0135dd058519"),
-        ("light","a65d70613d963800c5d1cd7e164f0e2d8bba0c87f1d0ab3de2d6aa90306ee319")]:
-        p=BRAND/f"lockup-horizontal-{name}.svg"
-        if hashlib.sha256(p.read_bytes()).hexdigest()!=digest:raise RuntimeError("Official lockup mismatch")
-        convert(p,RES/"drawable"/f"sendnear_lockup_{name}.xml")
-    # Restore the exact kit XML bytes (the copied files originally lacked final LF).
-    expected={
-        "drawable/ic_sendnear_foreground.xml":"cbe340f65b0aeb7583ed4a757483819e25151c6292da522f2fa4ee216b4564c7",
-        "drawable/ic_sendnear_monochrome.xml":"2a971ceed86d87d2c52f370849bcf10149e688d5aa75b551201dc6ef5403359d",
-        "values/sendnear_icon_colors.xml":"a1d9feaa7254b8fafd48467512d659c35574c068142239fcca1d49d4940a99d3",
-    }
-    for api,digest in [("26","c337833969f33e2772d646758019dd6d877562dada90b779432f35a293bf1496"),("33","3ccbdcbba275f0994efb26e27fa3c82bb5cc1ed94300b34d65893d484728acc1")]:
-        for n in ["ic_launcher","ic_launcher_round"]:expected[f"mipmap-anydpi-v{api}/{n}.xml"]=digest
-    for path,digest in expected.items():
-        p=RES/path;data=p.read_bytes().rstrip(b"\r\n")+b"\n"
-        if "monochrome.xml" in path:data=data.replace(b"#FFFFFFFF",b"#FF000000")
-        if hashlib.sha256(data).hexdigest()!=digest:raise RuntimeError("Official launcher resource mismatch: "+path)
-        p.write_bytes(data)
-    print("Official SVG and 7 launcher XML resources verified",flush=True)
+    verify_overlay()
+    p=checked_file("apps/android-preview/res/drawable/ic_sendnear_notification.xml")
+    if p.read_bytes()!=notification_bytes():raise RuntimeError("Notification vector differs from approved source derivation")
+    for name,expected in (
+        ("apps/android-preview/res/drawable/ic_project_github.xml","6e54280fd7b353a704a4d5b12c8f171d2885832794eff6f9eb9ce4d14eacbbb1"),
+        ("apps/android-preview/assets/licenses/Octicons-LICENSE.txt","da259c8bd0de62713ccdcf88910aebca810644f98c2c912bad814fc79ea778df"),
+    ):
+        if digest(checked_file(name).read_bytes())!=expected:raise RuntimeError("Project icon/license mismatch: "+name)
+    print("PASS 31 exact approved assets, canonical Windows copies, vector geometry and derived notification",flush=True)
 if __name__=="__main__":main()

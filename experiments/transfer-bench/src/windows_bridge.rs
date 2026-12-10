@@ -112,8 +112,8 @@ pub unsafe extern "C" fn sendnear_app_request(
         || req.is_null()
         || out.is_null()
         || root_len == 0
-        || root_len > 4096
-        || req_len > 32768
+        || root_len > crate::config::MAX_ROOT_BYTES
+        || req_len > crate::config::MAX_REQUEST_BYTES
         || capacity < 65536
     {
         return -1;

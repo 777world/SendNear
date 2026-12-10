@@ -23,11 +23,14 @@ def main():
     global OUT
     parser=argparse.ArgumentParser()
     parser.add_argument("--unsigned-release",action="store_true",help="Separate non-debuggable candidate; never use the internal debug key")
+    parser.add_argument("--candidate-directory",default="release-candidate",help="Separate build subdirectory for unsigned candidates")
     parser.add_argument("--application-id")
     parser.add_argument("--version-name")
     parser.add_argument("--version-code",type=int)
     parser.add_argument("--target-sdk",type=int)
     args=parser.parse_args()
+    if not re.fullmatch(r"release-candidate(?:-[a-z0-9]+)*",args.candidate_directory) or (not args.unsigned_release and args.candidate_directory!="release-candidate"):
+        parser.error("Invalid candidate directory")
     identity=(args.application_id,args.version_name,args.version_code,args.target_sdk)
     if any(x is not None for x in identity):
         if not args.unsigned_release or any(x is None for x in identity):
@@ -40,7 +43,7 @@ def main():
     OUT.mkdir(exist_ok=True)
     manifest=APP/"AndroidManifest.xml"
     if args.unsigned_release:
-        OUT=OUT/"release-candidate"
+        OUT=OUT/args.candidate_directory
         OUT.mkdir(exist_ok=True)
         tree=ET.parse(manifest)
         ns="http://schemas.android.com/apk/res/android"
@@ -74,7 +77,12 @@ def main():
         if hashlib.file_digest(stream,"sha256").hexdigest()!=third_party["zxing"]["sha256"]:
             raise RuntimeError("QR library hash mismatch; refusing to package")
     run(JAVA/"bin/javac.exe","--release","8","-classpath",str(JAR)+os.pathsep+str(qr),"-d",classes,*sorted((APP/"src").rglob("*.java")))
-    run(BT/"d8.bat","--min-api","26","--lib",JAR,"--output",dex,qr,*sorted(classes.rglob("*.class")))
+    # Avoid Windows batch command-line limits when generated class counts grow.
+    compiled=OUT/"compiled-classes.jar"
+    with zipfile.ZipFile(compiled,"w",compression=zipfile.ZIP_DEFLATED) as archive:
+        for f in sorted(classes.rglob("*.class")):
+            archive.write(f,f.relative_to(classes).as_posix())
+    run(BT/"d8.bat","--min-api","26","--lib",JAR,"--output",dex,qr,compiled)
     run(JAVA/"bin/java.exe","-version")
     run(os.sys.executable,ROOT/"scripts/prepare_brand_resources.py")
     base=OUT/"base.apk"

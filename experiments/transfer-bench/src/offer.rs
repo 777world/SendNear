@@ -1,6 +1,7 @@
 //! One-transfer consent. Discovery is only an untrusted rendezvous hint.
 //! Both users compare a fresh certificate-bound verification code. No silent trust.
 use super::{Result, app_session as app};
+use crate::domain::manifest::{MAX_FILE, MAX_FILES, MAX_TOTAL, add_size, validate_count, validate_relative_paths};
 use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo};
 use rustls::pki_types::{CertificateDer, ServerName};
 use serde_json::{Value, json};
@@ -17,7 +18,7 @@ use tokio::{
 const OFFER: &str = "_sendnear-offer._tcp.local.";
 const READY: &str = "_sendnear-ready._tcp.local.";
 const WAIT: Duration = Duration::from_secs(60);
-const TOTAL: u64 = app::MAX_TOTAL;
+const TOTAL: u64 = MAX_TOTAL;
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key]
         .as_str()
@@ -143,7 +144,7 @@ fn decode(s: &ResolvedService, target: &str) -> Option<Value> {
     let c = code(sender, target, session).ok()?;
     let count = prop("count")?.parse::<usize>().ok()?;
     let bytes = prop("bytes")?.parse::<u64>().ok()?;
-    if count == 0 || count > 32 || bytes > TOTAL || s.get_port() < 1024 {
+    if count == 0 || count > MAX_FILES || bytes > TOTAL || s.get_port() < 1024 {
         return None;
     }
     let parts = prop("parts")?.parse::<usize>().ok()?;
@@ -289,26 +290,21 @@ async fn listen(
 fn transfer_budget(bytes: u64) -> Duration {
     Duration::from_secs(180 + bytes.div_ceil(128 * 1024))
 }
-fn file_summary(req: &Value) -> Result<(usize, u64)> {
+fn file_summary(root: &Path,req: &Value) -> Result<(usize, u64)> {
     let files = req["files"].as_array().ok_or("Select files first")?;
-    if files.is_empty() || files.len() > 32 {
-        return Err("Select 1–32 files".into());
-    }
+    validate_count(files.len())?;
     let names = files
         .iter()
         .map(|file| field(file, "name"))
         .collect::<Result<Vec<_>>>()?;
-    app::validate_relative_paths(names.iter().copied())?;
+    validate_relative_paths(names.iter().copied())?;
     let mut size = 0u64;
     for f in files {
-        let m = app::source_metadata(f)?;
-        if !m.is_file() || m.len() > app::MAX_FILE {
+        let m = app::source_metadata(root,f)?;
+        if !m.is_file() || m.len() > MAX_FILE {
             return Err("File exceeds the 64 GiB transfer safety ceiling".into());
         }
-        size = size.checked_add(m.len()).ok_or("Size overflow")?;
-    }
-    if size > TOTAL {
-        return Err("Batch exceeds the 64 GiB transfer safety ceiling".into());
+        size = add_size(size, m.len())?;
     }
     Ok((files.len(), size))
 }
@@ -320,7 +316,7 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
             let remote = cert(field(req, "card")?)?;
             let target = app::fingerprint(&remote);
             let session = app::nonce()?;
-            let (c, b) = file_summary(req)?;
+            let (c, b) = file_summary(root,req)?;
             Ok(json!({"session":session,"code":code(&own,&target,&session)?,"count":c,"bytes":b}))
         }
         "offer_inbox" => Ok(json!({"offers":super::control::incoming(&own)?,"qr_peer":super::control::qr_receive_peer(&own)})),
@@ -352,12 +348,12 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
                 return Err("Invalid device name".into());
             }
             let _ = code(&own, &target, session)?;
-            let (c, b) = file_summary(req)?;
+            let (c, b) = file_summary(root,req)?;
             let _progress = super::progress::start(b);
             let local_addr = local_endpoint(field(req, "address")?)?;
             let sender_listens = cfg!(target_os = "android");
             let mut advertised = local_addr;
-            advertised.set_port(45843);
+            advertised.set_port(crate::config::DEFAULT_CONTROL_PORT);
             let listener = if sender_listens {
                 let l = TcpListener::bind(local_addr).await?;
                 advertised = l.local_addr()?;
@@ -369,7 +365,7 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
             let mut transfer = req.clone();
             transfer["op"] = json!("send");
             if req["direct"] == true {
-                let control_port=super::presence::qr_routes(&own).map(|(port,_)|port).unwrap_or(45843);
+                let control_port=super::presence::qr_routes(&own).map(|(port,_)|port).unwrap_or(crate::config::DEFAULT_CONTROL_PORT);
                 let direct = json!({"control_port":control_port,"session":session,"sender":own,"target":target,"name":name,"mode":if sender_listens{"listen"}else{"connect"},"count":c,"bytes":b,"card":app::card(&local),"address":advertised.to_string(),"code":code(&own,&target,session)?,"direct":true});
                 return tokio::time::timeout(transfer_budget(b), async {
                     let _outgoing = super::control::outgoing(&own, direct.clone())?;
@@ -432,7 +428,7 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
             super::control::decline_local(&own,v)?;
             if v["direct"]==true{
                 let mut endpoint:SocketAddr=field(v,"address")?.parse()?;
-                let port=v["control_port"].as_u64().and_then(|n|u16::try_from(n).ok()).filter(|n|*n>=1024).unwrap_or(45843);
+                let port=v["control_port"].as_u64().and_then(|n|u16::try_from(n).ok()).filter(|n|*n>=1024).unwrap_or(crate::config::DEFAULT_CONTROL_PORT);
                 endpoint.set_port(port);
                 let _=tokio::time::timeout(Duration::from_millis(900),super::control::call(root,remote,&endpoint.to_string(),&json!({"op":"decline","session":session}))).await;
             }
@@ -451,7 +447,7 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
             }
             let count = v["count"].as_u64().ok_or("Missing file count")?;
             let bytes = v["bytes"].as_u64().ok_or("Missing size")?;
-            if count == 0 || count > 32 || bytes > TOTAL {
+            if count == 0 || count > MAX_FILES as u64 || bytes > TOTAL {
                 return Err("Invalid approved batch".into());
             }
             if req["qr_auto"]==true { super::control::consume_qr(&own,&sender,v)?; }

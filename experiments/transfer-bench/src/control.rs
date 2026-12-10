@@ -176,7 +176,11 @@ fn insert(own: &str, v: Value, outgoing: bool) -> Result<()> {
     if !outgoing && b.iter().any(|e| e.own==own && !e.outgoing && e.value["sender"]==v["sender"]) {
         return Err("This sender already has a pending transfer".into());
     }
-    let limit = if outgoing { 1 } else { 4 };
+    // Parallel outgoing offers remain bounded and one per authenticated recipient.
+    if outgoing && b.iter().any(|e| e.own==own && e.outgoing && e.value["target"]==v["target"]) {
+        return Err("This recipient already has a pending transfer".into());
+    }
+    let limit = if outgoing { 2 } else { 4 };
     if b.iter()
         .filter(|e| e.own == own && e.outgoing == outgoing)
         .count()
@@ -318,7 +322,7 @@ pub(super) async fn serve(mut s: TcpStream, root: &Path, own: &str) -> Result<()
                     let proposed:SocketAddr=field(&v,"address")?.parse()?;
                     if proposed.port()<1024{return Err("Invalid sender transfer port".into());}
                     proposed.port()
-                }else{45843};
+                }else{crate::config::DEFAULT_CONTROL_PORT};
                 v["address"] = json!(SocketAddr::new(addr.ip(), port).to_string());
                 v["code"] = json!(offer::code(&sender, own, field(&v, "session")?)?);
                 v["direct"] = json!(true);
@@ -328,7 +332,7 @@ pub(super) async fn serve(mut s: TcpStream, root: &Path, own: &str) -> Result<()
             "decline" => {
                 let session=field(&req,"session")?;let _=offer::code(own,&sender,session)?;
                 let b=BOX.lock().map_err(|_|"Offer mailbox unavailable")?;
-                if b.iter().any(|e|e.own==own&&e.outgoing&&e.value["target"]==sender&&e.value["session"]==session){super::progress::reject();}
+                if b.iter().any(|e|e.own==own&&e.outgoing&&e.value["target"]==sender&&e.value["session"]==session){super::progress::reject(root,session,&sender);}
                 Ok(json!({"declined":true}))
             }
             "withdraw" => {

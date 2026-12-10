@@ -8,9 +8,9 @@
     <AssemblyTitle>SendNear</AssemblyTitle>
     <Product>SendNear</Product>
     <Company>SendNear</Company>
-    <Version>0.4.1</Version>
-    <FileVersion>0.4.1.0</FileVersion>
-    <InformationalVersion>0.4.1-internal</InformationalVersion>
+    <Version>0.4.2</Version>
+    <FileVersion>0.4.2.0</FileVersion>
+    <InformationalVersion>0.4.2</InformationalVersion>
     <ApplicationIcon>Assets\SendNear.ico</ApplicationIcon>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
@@ -21,6 +21,9 @@
     <SelfContained>true</SelfContained>
     <Nullable>enable</Nullable>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SendNearUiQa)' == 'true'">
+    <DefineConstants>$(DefineConstants);SENDNEAR_UI_QA</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Content Include="Assets\*.svg;Assets\SendNear.ico;Assets\Fonts\*;Assets\Sounds\*.wav"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>

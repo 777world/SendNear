@@ -9,7 +9,7 @@ public final class TransferService extends Service {
     @Override public void onCreate(){super.onCreate();NotificationManager nm=getSystemService(NotificationManager.class);
         NotificationChannel channel=new NotificationChannel(CHANNEL,"Active transfers",NotificationManager.IMPORTANCE_LOW);channel.setSound(null,null);channel.enableVibration(false);nm.createNotificationChannel(channel);
         PendingIntent open=PendingIntent.getActivity(this,81,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification notification=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle("SendNear transfer in progress").setContentText("Encrypted transfer running. Tap to return to SendNear.").setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).build();
+        Notification notification=new Notification.Builder(this,CHANNEL).setSmallIcon(getResources().getIdentifier("ic_sendnear_notification","drawable",getPackageName())).setContentTitle("SendNear transfer in progress").setContentText("Encrypted transfer running. Tap to return to SendNear.").setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).build();
         startForeground(81,notification);
     }
     @Override public int onStartCommand(Intent i,int flags,int startId){return START_NOT_STICKY;}

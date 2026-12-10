@@ -39,7 +39,7 @@ final class Feedback {
         if(!allowed(event)||!first(event+":"+key))return false;
         if(get("system",true)&&permitted()){
             try{
-                Notification.Builder b=new Notification.Builder(ctx,channel(event)).setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle(title).setContentText(body).setStyle(new Notification.BigTextStyle().bigText(body)).setAutoCancel(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).setGroup("sendnear.transfers").setContentIntent(action("app",""));
+                Notification.Builder b=new Notification.Builder(ctx,channel(event)).setSmallIcon(ctx.getResources().getIdentifier("ic_sendnear_notification","drawable",ctx.getPackageName())).setContentTitle(title).setContentText(body).setStyle(new Notification.BigTextStyle().bigText(body)).setAutoCancel(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).setGroup("sendnear.transfers").setContentIntent(action("app",""));
                 for(Map.Entry<String,Action> item:buttons.entrySet())b.addAction(new Notification.Action.Builder(null,item.getKey(),action(item.getValue().kind,item.getValue().value)).build());
                 manager.notify("sendnear:"+key,Math.abs(event.hashCode()),b.build());
             }catch(Exception ignored){}

@@ -27,7 +27,6 @@ public final class MainActivity extends Activity {
     private ScrollView pageScroll;
     private String renderedTab="";
     private LinearLayout cachedSettings;
-    private boolean brandRevealed;
     private View approvalIndicator;
     private LinearLayout[] cachedSendChoices;
     private android.animation.AnimatorSet navigationAnimation;
@@ -87,7 +86,8 @@ public final class MainActivity extends Activity {
             });
         }discoveryHandler.postDelayed(this,300);
     }};
-    private void cancelTransfer(){if(!transferRunning||cancelRequested)return;try{if(Engine.cancel()){cancelRequested=true;message="Cancelling transfer…";updateStatus();if(cancelTransferButton!=null)cancelTransferButton.setEnabled(false);}}catch(LinkageError ignored){}}
+    private String activeTransferId;
+    private void cancelTransfer(){if(!transferRunning||cancelRequested||activeTransferId==null)return;try{if(engineClient.cancel(activeTransferId)){cancelRequested=true;message="Cancelling transfer…";updateStatus();if(cancelTransferButton!=null)cancelTransferButton.setEnabled(false);}}catch(Exception|LinkageError ignored){message="Could not request transfer cancellation";updateStatus();}}
 
     private final TransferEstimate transferEstimate=new TransferEstimate();
     private void resetTransferRate(){transferEstimate.reset();}
@@ -103,8 +103,11 @@ public final class MainActivity extends Activity {
     }
     private final Runnable progressTick=new Runnable(){public void run(){
         if(!foreground)return;
+        refreshAttempts();
         if(busy&&transferBar!=null){try{
-            long[] p=Engine.progress();if(cancelTransferButton!=null){cancelTransferButton.setVisibility(transferRunning&&p!=null&&p[0]>0?View.VISIBLE:View.GONE);cancelTransferButton.setEnabled(!cancelRequested);}
+            long[] p=Engine.progress();
+            if(transferRunning&&p!=null&&p.length>=3&&p[0]>0&&activeTransferId==null){try{activeTransferId=engineClient.activeTransferId();}catch(Exception ignored){}}
+            if(cancelTransferButton!=null){cancelTransferButton.setVisibility(transferRunning&&p!=null&&p.length>=3&&p[0]>0&&activeTransferId!=null?View.VISIBLE:View.GONE);cancelTransferButton.setEnabled(!cancelRequested);}
             SavingProgress saved=saving;
             measuredSignal=p!=null&&p.length>=3?TransferMotion.measured(p[0],p[1],p[2],cancelRequested||!saved.phase.isEmpty()):-1;
             if(receiveOrbit!=null&&transferRunning)receiveOrbit.setMeasured(true,receivingTransfer,measuredSignal);
@@ -175,7 +178,7 @@ public final class MainActivity extends Activity {
     private String transferPeer="";
     private TextView transferTitle,transferPercent;
     private int lastTransferPermille;
-    private void beginTransfer(){cancelRequested=false;transferRunning=true;try{startForegroundService(new Intent(this,TransferService.class));}catch(Exception ex){android.util.Log.w("SendNear","Cannot start foreground transfer service",ex);}}
+    private void beginTransfer(){activeTransferId=null;cancelRequested=false;transferRunning=true;try{startForegroundService(new Intent(this,TransferService.class));}catch(Exception ex){android.util.Log.w("SendNear","Cannot start foreground transfer service",ex);}}
     private void endTransfer(){transferRunning=false;receivingTransfer=false;transferPeer="";stopService(new Intent(this,TransferService.class));if(!foreground&&!destroyed)stopVisibility();}
     private void probeConnections(){
         if(busy||offerDialog||pickerOpen||!foreground||verifiedPeers.isEmpty()||android.os.SystemClock.elapsedRealtime()-lastProbe<10000)return;
@@ -204,7 +207,7 @@ public final class MainActivity extends Activity {
     }
     private void runFeedbackAction(Feedback.Action action){
         if(action==null)return;try{
-            if(action.kind.equals("file")){for(JSONObject row:sharedInbox.history())if(row.optString("historyKey").equals(action.value)&&sharedInbox.available(row)){sharedInbox.open(row);return;}throw new IOException("Received file is no longer available");}
+            if(action.kind.equals("file")){for(JSONObject row:sharedInbox.history())if(row.optString("historyKey").equals(action.value)&&sharedInbox.available(row)){openHistoryFile(row);return;}throw new IOException("Received file is no longer available");}
             if(action.kind.equals("folder")){sharedInbox.openFolder(action.value);return;}
             if(action.kind.equals("retry")){if(busy||offerDialog||pickerOpen||selected.isEmpty())return;JSONObject d=currentDevice(action.value);if(d==null){message="Recipient is not available. Scan again.";render();return;}selectedDeviceId=action.value;tab="Send";message="Review your selection, then send again.";render();return;}
             if(action.kind.equals("history")){tab="History";render();}
@@ -269,27 +272,20 @@ public final class MainActivity extends Activity {
     private void saveForm(){if(address!=null){endpoint=address.getText().toString().trim();listener=listen.isChecked();getPreferences(0).edit().putString("endpoint",endpoint).putBoolean("listen",listener).apply();}address=null;listen=null;}
     private JSONObject obj(String op){JSONObject j=new JSONObject();try{j.put("op",op);}catch(Exception e){throw new RuntimeException(e);}return j;}
     private JSONObject request(JSONObject req)throws Exception{return request(req,null);}
+    private EngineClient engineClient;
     private JSONObject request(JSONObject req,DirectReceive destination)throws Exception{
-        android.net.wifi.WifiManager.MulticastLock lock=null;
-        try{
-            if("discover".equals(req.optString("op"))||"nearby".equals(req.optString("op"))||"presence_start".equals(req.optString("op"))||(req.optString("op").startsWith("offer_")&&!req.optString("op").equals("offer_inbox"))||req.optBoolean("listen")){
-                android.net.wifi.WifiManager wifi=(android.net.wifi.WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);
-                if(wifi!=null){lock=wifi.createMulticastLock("SendNear-discovery");lock.setReferenceCounted(false);lock.acquire();}
-            }
-            String raw=destination==null?Engine.requestNative(appRoot.getAbsolutePath(),req.toString()):Engine.receiveNative(appRoot.getAbsolutePath(),req.toString(),destination);JSONObject result=new JSONObject(raw);
-            if(!result.optBoolean("ok"))throw new IOException(result.optString("error","Operation failed"));return result.getJSONObject("data");
-        }finally{if(lock!=null&&lock.isHeld())lock.release();}
+        return engineClient.request(req,destination);
     }
-    @Override public void onCreate(Bundle s){int mode=getPreferences(0).getInt("theme_mode",0);boolean dark=mode==2||(mode==0&&(getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES);darkAppearance=dark;setTheme(dark?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);super.onCreate(s);uiLanguage=getPreferences(0).getString("language","en");bodyFont=loadFont("IBMPlexSans.ttf");displayFont=loadFont("SpaceGrotesk.ttf");monoFont=loadFont("IBMPlexMono.ttf");appRoot=new File(getFilesDir(),"app");appRoot.mkdirs();sharedInbox=new SharedInbox(this,appRoot);feedback=new Feedback(this);restoreSelection();loadFavorites();
-        bg=Color.parseColor(dark?"#131311":"#F2F0EA");fg=Color.parseColor(dark?"#F3F0E9":"#1A1917");muted=Color.parseColor(dark?"#A49D91":"#5B564D");panel=Color.parseColor(dark?"#1B1A17":"#FAF9F5");line=Color.parseColor(dark?"#2E2C27":"#DCD7CC");accent=Color.parseColor(dark?"#FF7A45":"#C0451D");accentInk=Color.parseColor(dark?"#24110A":"#FFF7F3");accentSoft=Color.parseColor(dark?"#2C1D15":"#F2E0D6");sunken=Color.parseColor(dark?"#201F1B":"#E8E5DD");
+    @Override public void onCreate(Bundle s){int mode=getPreferences(0).getInt("theme_mode",2);boolean dark=mode==2||(mode==0&&(getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES);darkAppearance=dark;setTheme(dark?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);super.onCreate(s);uiLanguage=getPreferences(0).getString("language","en");bodyFont=loadFont("IBMPlexSans.ttf");displayFont=loadFont("SpaceGrotesk.ttf");monoFont=loadFont("IBMPlexMono.ttf");appRoot=new File(getFilesDir(),"app");appRoot.mkdirs();engineClient=new EngineClient(this,appRoot);sharedInbox=new SharedInbox(this,appRoot);feedback=new Feedback(this);restoreSelection();loadFavorites();
+        bg=dark?OfficialDark.Surface:Color.parseColor("#F2F0EA");fg=dark?OfficialDark.Ink:Color.parseColor("#1A1917");muted=dark?OfficialDark.Secondary:Color.parseColor("#5B564D");panel=dark?OfficialDark.Raised:Color.parseColor("#FAF9F5");line=dark?OfficialDark.Line:Color.parseColor("#DCD7CC");accent=Color.parseColor(dark?"#FF7A45":"#C0451D");accentInk=Color.parseColor(dark?"#24110A":"#FFF7F3");accentSoft=Color.parseColor(dark?"#2C1D15":"#F2E0D6");sunken=dark?OfficialDark.Sunken:Color.parseColor("#E8E5DD");
         if(dark&&getPreferences(0).getBoolean("oled",false)){bg=0xff000000;panel=0xff0b0b0b;sunken=0xff141414;line=0xff303030;}
         String palette=getPreferences(0).getString("accent","Slate");
-        if(!palette.equals("Ember")){accentInk=dark?0xff101820:0xffffffff;
+        if(!palette.equals("Ember")){accentInk=dark?OfficialDark.AccentInk:0xffffffff;
             if(palette.equals("Ocean")){accent=dark?0xff7dd3fc:0xff075985;accentSoft=dark?0xff142f40:0xffdceef8;}
             else if(palette.equals("Forest")){accent=dark?0xff86d7a3:0xff27653c;accentSoft=dark?0xff183324:0xffe1eddf;}
-            else if(palette.equals("Slate")){accent=dark?0xffc6d2e5:0xff3d485b;accentSoft=dark?0xff282f3a:0xffe3e7ee;}
+            else if(palette.equals("Slate")){accent=dark?OfficialDark.Accent:0xff3d485b;accentSoft=dark?OfficialDark.AccentSoft:0xffe3e7ee;}
         }
-        if(palette.equals("Custom")){int raw=getPreferences(0).getInt("custom_accent",0xc0451d);int color=CustomPalette.accent(raw,dark);accent=0xff000000|color;accentInk=0xff000000|CustomPalette.ink(color);accentSoft=0xff000000|CustomPalette.mix(dark?0x1b1a17:0xf2f0ea,color,.16);}
+        if(palette.equals("Custom")){int raw=getPreferences(0).getInt("custom_accent",0xc0451d);int color=CustomPalette.accent(raw,dark);accent=0xff000000|color;accentInk=0xff000000|CustomPalette.ink(color);accentSoft=0xff000000|CustomPalette.mix(dark?(OfficialDark.Raised&0xffffff):0xf2f0ea,color,.16);}
         if(s!=null){tab=s.getString("current_tab","Receive");favoritesOnly=s.getBoolean("favorites_only",false);}
         getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);getWindow().getDecorView().setSystemUiVisibility(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         endpoint=getPreferences(0).getString("endpoint","");listener=getPreferences(0).getBoolean("listen",false);visible=getPreferences(0).getBoolean("visible",true);render();handleShare(getIntent());handleFeedbackIntent(getIntent());
@@ -408,7 +404,8 @@ public final class MainActivity extends Activity {
                 String detail=!online?(available?"Manual address":"Offline"):id.equals(selectedDeviceId)?"Selected":"Nearby";
                  if(verifiedPeers.containsKey(id)){int misses=missedPeers.getOrDefault(id,0);detail=misses>=2?"Connection lost":misses==1?"Checking connection":"Connected · verified";}else if(id.equals(peer))detail=online?"Trusted · nearby":"Trusted · not connected";
                 JSONObject rowData=available?dev:remembered;
-                LinearLayout row=deviceCard(rowData.optString("name"),detail+(favorites.containsKey(id)?" \u00b7 Favorite":""),"phone".equals(rowData.optString("platform")),available&&id.equals(selectedDeviceId),available?()->{
+                String labelName=deviceLabel(rowData);
+                LinearLayout row=deviceCard(labelName,detail+(favorites.containsKey(id)?" \u00b7 Favorite":""),"phone".equals(rowData.optString("platform")),available&&id.equals(selectedDeviceId),available?()->{
                     if(busy||offerDialog||pickerOpen)return;JSONObject latest=currentDevice(id);if(latest==null)return;
                     selectedDeviceId=id;populateDevices();if(!selected.isEmpty()&&id.equals(peer)&&getPreferences(0).getBoolean("automatic_send",false))chooseDevice(latest);
                 }:null);
@@ -417,6 +414,11 @@ public final class MainActivity extends Activity {
         }
         if(favoritesOnly&&favorites.isEmpty()&&deviceRows.getChildCount()==0){TextView hint=text("No favorites yet. Open device details to add one.",13,muted,false);hint.setPadding(dp(10),dp(14),dp(10),dp(14));add(deviceRows,hint,0);}
         updateScanButton();updateDestination();
+    }
+    private String deviceLabel(JSONObject device){
+        String name=device.optString("name","Device"),id=device.optString("id");int same=0;
+        for(JSONObject d:observedDevices.values())if(name.equalsIgnoreCase(d.optString("name")))same++;
+        return same>1&&id.length()>=8?name+" · "+id.substring(0,8):name;
     }
     private final LinkedHashMap<String,JSONObject> favorites=new LinkedHashMap<>();
     private boolean favoritesOnly;
@@ -575,29 +577,10 @@ public final class MainActivity extends Activity {
     private View requestMark(int size){
         FrameLayout badge=new FrameLayout(this);
         badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        View pulse=new View(this){
-            private final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-            @Override protected void onDraw(android.graphics.Canvas c){
-                float radius=Math.min(getWidth(),getHeight())*.5f;
-                boolean motion=isShown()&&getWindowVisibility()==View.VISIBLE&&animationAllowed();
-                double phase=motion?.5-.5*Math.cos(android.os.SystemClock.uptimeMillis()%2600/2600.0*2*Math.PI):.35;
-                float cx=getWidth()*.5f,cy=getHeight()*.5f;
-                paint.setStyle(android.graphics.Paint.Style.FILL);paint.setColor(accentSoft);
-                c.drawRoundRect(cx-radius*.76f,cy-radius*.66f,cx+radius*.76f,cy+radius*.66f,radius*.42f,radius*.42f,paint);
-                paint.setStyle(android.graphics.Paint.Style.STROKE);paint.setStrokeWidth(dp(1.5f));paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);paint.setColor(accent);
-                float inset=radius*(.10f+.08f*(float)(1-phase));
-                paint.setAlpha((int)(135+95*phase));
-                c.drawArc(inset,inset,getWidth()-inset,getHeight()-inset,198,57,false,paint);
-                c.drawArc(inset,inset,getWidth()-inset,getHeight()-inset,18,57,false,paint);
-                if(motion)postInvalidateDelayed(33);
-            }
-            @Override protected void onWindowVisibilityChanged(int visibility){super.onWindowVisibilityChanged(visibility);if(visibility==View.VISIBLE)invalidate();}
-            @Override protected void onVisibilityChanged(View changed,int visibility){super.onVisibilityChanged(changed,visibility);if(visibility==View.VISIBLE)invalidate();}
-        };
-        badge.addView(pulse,new FrameLayout.LayoutParams(-1,-1));
         ImageView mark=new ImageView(this);mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
         mark.setImageResource(getResources().getIdentifier("sendnear_request_mark","drawable",getPackageName()));
-        mark.setColorFilter(fg);badge.addView(mark,new FrameLayout.LayoutParams(dp(size*.47f),dp(size*.36f),17));
+        mark.setColorFilter(darkAppearance?Color.WHITE:Color.BLACK);
+        badge.addView(mark,new FrameLayout.LayoutParams(dp(size*.76f),dp(size*.76f),17));
         return badge;
     }
     private View incomingRequestContent(JSONObject offer){
@@ -632,16 +615,32 @@ public final class MainActivity extends Activity {
             return;
         }
     }
+    // Select a reachable, certificate-authenticated route before opening file
+    // handles or submitting an offer. Never automatically replay an offer.
+    private String verifiedSendRoute(JSONObject device)throws Exception{
+        JSONArray addresses=device.getJSONArray("addresses");
+        if(addresses.length()==0)throw new IOException("No local address for this device. Scan again.");
+        if(!device.optBoolean("control",false))return addresses.getString(0);
+        JSONObject probe=obj("device_probe");
+        probe.put("card",device.getString("card"));probe.put("addresses",addresses);
+        JSONObject result=request(probe);
+        String route=result.optString("address","");
+        boolean known=false;for(int i=0;i<addresses.length();i++)if(route.equals(addresses.optString(i)))known=true;
+        if(!result.optBoolean("connected")||!known)throw new IOException("Device is not reachable with the expected identity. Open SendNear on the other device and scan again, or use its local address.");
+        return route;
+    }
     private void chooseDevice(JSONObject device){
         if(busy||offerDialog)return;
         if(selected.isEmpty()){message="Choose files first.";render();return;}
         final String name=device.optString("name"),key=java.util.UUID.randomUUID().toString(),summary=selected.size()==1?selected.get(0).optString("name"):selected.size()+" files";
         final long tapped=android.os.SystemClock.elapsedRealtime();
-        transferPeer=name;receivingTransfer=false;beginTransfer();perform(()->{ArrayList<File> temporary=new ArrayList<>();ArrayList<android.os.ParcelFileDescriptor> handles=new ArrayList<>();try{long started=android.os.SystemClock.elapsedRealtime();JSONArray preparedFiles=transferSelection(temporary,handles);
+        transferPeer=name;receivingTransfer=false;beginTransfer();perform(()->{ArrayList<File> temporary=new ArrayList<>();ArrayList<android.os.ParcelFileDescriptor> handles=new ArrayList<>();try{long started=android.os.SystemClock.elapsedRealtime();
+            String route=verifiedSendRoute(device);
+            JSONArray preparedFiles=transferSelection(temporary,handles);
             android.util.Log.i("SendNearPerf","send queue "+(started-tapped)+" ms; source preparation "+(android.os.SystemClock.elapsedRealtime()-started)+" ms");JSONObject q=obj("offer_prepare");q.put("card",device.getString("card"));q.put("files",preparedFiles);JSONObject prepared=request(q);
             android.util.Log.i("SendNearPerf","offer prepared "+(android.os.SystemClock.elapsedRealtime()-tapped)+" ms from Send action");
             runOnUiThread(()->{if(!isDestroyed()&&busy){message="Waiting for "+name+" to accept.\nSecurity code: "+prepared.optString("code");updateStatus();}});
-            JSONObject send=obj("offer_send");send.put("card",device.getString("card"));send.put("address",device.getJSONArray("addresses").getString(0));send.put("name",deviceName());send.put("session",prepared.getString("session"));send.put("files",preparedFiles);send.put("direct",device.optBoolean("control",false));
+            JSONObject send=obj("offer_send");send.put("card",device.getString("card"));send.put("address",route);send.put("name",deviceName());send.put("session",prepared.getString("session"));send.put("files",preparedFiles);send.put("direct",device.optBoolean("control",false));
             JSONObject r=request(send);clearSentSelection();return "Sent "+r.optInt("count")+" file(s) · verified";}finally{closeTransferSources(temporary,handles);}
         },null,(ok,detail)->{endTransfer();Map<String,Feedback.Action> actions=new LinkedHashMap<>();if(!ok&&!selected.isEmpty())actions.put("Retry",new Feedback.Action("retry",device.optString("id")));feedbackEvent(ok?"sent":"failed",key,ok?"Files sent":cancelRequested?"Transfer cancelled":"Transfer failed",ok?summary+" to "+name:summary+" to "+name+" — "+detail,actions);});
     }
@@ -685,29 +684,50 @@ public final class MainActivity extends Activity {
         else if(cachedSettings!=null&&renderedTab.equals("Settings")&&!tab.equals("Settings"))detach(cachedSettings);
         if(cachedSendChoices!=null){for(LinearLayout row:cachedSendChoices)detach(row);if(busy)cachedSendChoices=null;}
         long renderStart=android.os.SystemClock.elapsedRealtimeNanos();if(pageScroll!=null&&!renderedTab.isEmpty())scrollPositions.put(renderedTab,pageScroll.getScrollY());renderedTab=tab;address=null;listen=null;deviceRows=null;nearbyCountLabel=null;destinationAction=null;scanButton=null;discoveryEmpty=null;discoverySignal=null;discoveryHeading=null;receiveState=null;receiveHint=null;receiveOrbit=null;renderedDevices="";root=stack();root.setBackgroundColor(bg);root.setPadding(0,0,0,0);
-        LinearLayout top=new LinearLayout(this);top.setGravity(android.view.Gravity.CENTER_VERTICAL);top.setPadding(dp(12),0,dp(8),0);
-        if(tab.equals("Send")||tab.equals("Receive")){
-            ImageView logo=new ImageView(this);logo.setContentDescription("SendNear");logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            logo.setImageResource(getResources().getIdentifier(darkAppearance?"sendnear_lockup_light":"sendnear_lockup_dark","drawable",getPackageName()));
-            top.addView(logo,new LinearLayout.LayoutParams(dp(168),dp(36)));
-            if(!brandRevealed&&animationAllowed()){
-                logo.setAlpha(.86f);logo.setScaleX(.97f);logo.setScaleY(.97f);
-                logo.post(()->{if(!logo.isAttachedToWindow())return;brandRevealed=true;
-                    logo.animate().alpha(1).scaleX(1).scaleY(1).setDuration(440)
-                        .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();});
+        LinearLayout top=new LinearLayout(this);top.setGravity(android.view.Gravity.CENTER_VERTICAL);top.setPadding(dp(8),0,dp(8),0);
+        boolean branded=tab.equals("Send")||tab.equals("Receive");
+        if(branded){
+            // Equal side slots keep the wordmark on the true window center,
+            // regardless of the right-side action or screen width.
+            top.addView(new View(this),new LinearLayout.LayoutParams(dp(48),dp(48)));
+            FrameLayout center=new FrameLayout(this);
+            top.addView(center,new LinearLayout.LayoutParams(0,-1,1));
+            ImageView logo=brandLogo();
+            logo.setPadding(dp(4),dp(5),dp(4),dp(5));
+            logo.setContentDescription("About SendNear");
+            logo.setTooltipText("About SendNear");
+            logo.setFocusable(true);
+            logo.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x18808080),shape(Color.TRANSPARENT,9,false),null));
+            logo.setOnClickListener(v->showAbout());
+            logo.setEnabled(!busy&&!offerDialog&&!pickerOpen);
+            // Keep a full 48dp touch target and fit the unchanged vector uniformly.
+            FrameLayout.LayoutParams logoParams=new FrameLayout.LayoutParams(dp(164),dp(48),android.view.Gravity.CENTER);
+            center.addView(logo,logoParams);
+            center.addOnLayoutChangeListener((v,left,topY,right,bottom,oldLeft,oldTop,oldRight,oldBottom)->{
+                int width=Math.min(dp(164),Math.max(0,right-left));
+                if(logo.getLayoutParams().width!=width){
+                    FrameLayout.LayoutParams params=(FrameLayout.LayoutParams)logo.getLayoutParams();
+                    params.width=width;logo.setLayoutParams(params);
+                }
+            });
+            top.addView(tab.equals("Send")?iconAction("qr","Pair with a QR code",this::pairSheet):iconAction("info","Device information",this::showDeviceInfo));
+        }else{
+            top.setPadding(dp(12),0,dp(8),0);
+            TextView title=text(tab.equals("History")?"Activity":tab,20,fg,true);title.setTypeface(displayFont,Typeface.BOLD);markHeading(title);top.addView(title);
+            top.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+            if(tab.equals("Settings")){
+                Button sections=button("Sections",false,this::settingsIndex);
+                sections.setContentDescription(L("Settings sections"));top.addView(sections,new LinearLayout.LayoutParams(-2,dp(48)));
             }
-        }else{TextView title=text(tab.equals("History")?"Activity":tab,20,fg,true);title.setTypeface(displayFont,Typeface.BOLD);markHeading(title);top.addView(title);}
-        top.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
-        if(tab.equals("Send")){top.addView(iconAction("qr","Pair with a QR code",this::pairSheet));}
-        if(tab.equals("Receive")){
-            top.addView(iconAction("info","Device information",this::showDeviceInfo));
-        }
-        if(tab.equals("Settings")){
-            Button sections=button("Sections",false,this::settingsIndex);
-            sections.setContentDescription(L("Settings sections"));top.addView(sections,new LinearLayout.LayoutParams(-2,dp(48)));
         }
         // Settings is already available in the bottom navigation.
-        root.addView(top,new LinearLayout.LayoutParams(-1,dp(tab.equals("Send")||tab.equals("Receive")?64:56)));
+        root.addView(top,new LinearLayout.LayoutParams(-1,dp(branded?60:56)));
+        if(branded){
+            View divider=new View(this);divider.setBackgroundColor(line);
+            LinearLayout.LayoutParams separator=new LinearLayout.LayoutParams(-1,1);
+            separator.leftMargin=dp(16);separator.rightMargin=dp(16);
+            root.addView(divider,separator);
+        }
         ScrollView scroll=new ScrollView(this);pageScroll=scroll;scroll.setFillViewport(true);scroll.setClipToPadding(false);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));body=stack();body.setPadding(dp(16),dp(6),dp(16),dp(16));scroll.addView(body);
         if(tab.equals("Send"))sendPage();else if(tab.equals("Receive"))receivePage();else if(tab.equals("History"))activityPage();else{
             String state=settingsState();
@@ -775,9 +795,9 @@ public final class MainActivity extends Activity {
         filter.setOnCheckedChangeListener((v,on)->{favoritesOnly=on;populateDevices();});
         heading.addView(filter,new LinearLayout.LayoutParams(dp(48),dp(48)));
         scanButton=iconAction("refresh","Scan again",()->refreshNearby(true));heading.addView(scanButton,new LinearLayout.LayoutParams(dp(48),dp(48)));add(body,heading,12);
+        Button manual=button("Connect by address",false,()->manualAddress(""));manual.setTextColor(fg);manual.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(bg,8,false),null));add(body,manual,4);
         LinearLayout c=stack();c.setBackground(shape(panel,12,true));c.setPadding(dp(8),dp(4),dp(8),dp(4));
         deviceRows=stack();add(c,deviceRows,0);discoveryEmpty=createDiscoveryEmpty();add(c,discoveryEmpty,0);add(body,c,2);
-        Button manual=button("Connect by address",false,()->manualAddress(""));manual.setTextColor(fg);manual.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(bg,8,false),null));add(body,manual,4);
         populateDevices();
     }
     private void findPeer(){perform(()->{JSONObject j=obj("discover");j.put("role",tab.equals("Receive")?"receive":"send");candidates=request(j).getJSONArray("addresses");if(candidates.length()==0)return "No matching listener found. Start the opposite transfer on your paired device, or use a manual address.";endpoint=candidates.getString(0);listener=false;return candidates.length()+" candidate address(es) found. Identity is verified when connecting.";});}
@@ -786,7 +806,7 @@ public final class MainActivity extends Activity {
     private JSONObject manualDevice;
     private Button destinationAction;
     private JSONObject destination(){for(int i=0;i<nearby.length();i++){JSONObject d=nearby.optJSONObject(i);if(d!=null&&d.optString("id").equals(selectedDeviceId))return d;}return manualDevice!=null&&manualDevice.optString("id").equals(selectedDeviceId)?manualDevice:null;}
-    private void updateDestination(){if(destinationAction==null)return;JSONObject d=destination();String label=d==null?"Select a nearby device":"Send to "+d.optString("name");if(!label.contentEquals(destinationAction.getText()))destinationAction.setText(label);destinationAction.setVisibility(View.VISIBLE);destinationAction.setSingleLine(false);destinationAction.setMaxLines(2);boolean enabled=!busy&&!selected.isEmpty()&&d!=null;if(destinationAction.isEnabled()!=enabled)destinationAction.setEnabled(enabled);float alpha=1f;if(destinationAction.getAlpha()!=alpha)destinationAction.setAlpha(alpha);}
+    private void updateDestination(){if(destinationAction==null)return;JSONObject d=destination();String label=d==null?"Select a nearby device":"Send to "+deviceLabel(d);if(!label.contentEquals(destinationAction.getText()))destinationAction.setText(label);destinationAction.setVisibility(View.VISIBLE);destinationAction.setSingleLine(false);destinationAction.setMaxLines(2);boolean enabled=!busy&&!selected.isEmpty()&&d!=null;if(destinationAction.isEnabled()!=enabled)destinationAction.setEnabled(enabled);float alpha=1f;if(destinationAction.getAlpha()!=alpha)destinationAction.setAlpha(alpha);}
     private static final String[] SIGNAL_SHAPES=TransferMotion.SHAPES;
     private static final String[] SIGNAL_DESCRIPTIONS={"File packets move directly between devices.","A curved path links both devices.","A sequence of files moves between devices.","Parallel lanes illustrate streaming data.","Two paths illustrate a device connection.","A single packet on a direct path."};
     private String signalShape(){return TransferMotion.shape(getPreferences(0).getString("signal_shape","Flow"));}
@@ -862,7 +882,41 @@ public final class MainActivity extends Activity {
     private View iconAction(String icon,String label,Runnable action){FrameLayout v=new FrameLayout(this);v.setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48)));v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(Color.TRANSPARENT,8,false),null));UiGlyph glyph=new UiGlyph(this,icon,icon.equals("star-filled")?accent:muted);v.addView(glyph,new FrameLayout.LayoutParams(dp(22),dp(22),17));v.setContentDescription(L(label));v.setTooltipText(L(label));v.setFocusable(true);v.setOnClickListener(w->{if(!busy)action.run();});v.setEnabled(!busy);return v;}
 
     private boolean cachedSendEmpty=true;
-    private View tile(String title,String icon,Runnable action){LinearLayout tile=stack();tile.setGravity(17);boolean primary=title.equals("Files")&&selected.isEmpty()&&!busy;tile.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),primary?accentFill(10):shape(panel,10,true),null));tile.addView(new UiGlyph(this,icon,primary?accentInk:fg),new LinearLayout.LayoutParams(dp(20),dp(20)));tile.setMinimumHeight(dp(62));tile.setPadding(dp(4),dp(6),dp(4),dp(6));TextView label=text(title,13,primary?accentInk:fg,true);label.setGravity(17);add(tile,label,6);tile.setContentDescription(L(title));tile.setFocusable(true);tile.setOnClickListener(v->{if(!busy)action.run();});tile.setEnabled(!busy);return tile;}
+    private boolean sourceTapPending;
+    private View tile(String title,String icon,Runnable action){
+        LinearLayout tile=stack();tile.setGravity(17);
+        tile.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(panel,10,true),null));
+        UiGlyph glyph=new UiGlyph(this,icon,fg);tile.addView(glyph,new LinearLayout.LayoutParams(dp(20),dp(20)));
+        tile.setMinimumHeight(dp(68));tile.setPadding(dp(6),dp(8),dp(6),dp(8));
+        TextView label=text(title,13,fg,true);label.setGravity(17);add(tile,label,6);
+        tile.setContentDescription(L(title));tile.setFocusable(true);tile.setEnabled(!busy);
+        tile.setOnClickListener(v->{
+            if(busy||pickerOpen||offerDialog||sourceTapPending)return;
+            if(!animationAllowed()){action.run();return;}
+            sourceTapPending=true;
+            tile.setBackground(shape(accentSoftForTile(),10,false));
+            android.animation.ObjectAnimator x=android.animation.ObjectAnimator.ofFloat(tile,"scaleX",1f,.97f,1f);
+            android.animation.ObjectAnimator y=android.animation.ObjectAnimator.ofFloat(tile,"scaleY",1f,.97f,1f);
+            android.animation.AnimatorSet pulse=new android.animation.AnimatorSet();
+            pulse.playTogether(x,y);pulse.setDuration(180);
+            pulse.addListener(new android.animation.AnimatorListenerAdapter(){
+                @Override public void onAnimationEnd(android.animation.Animator animation){
+                    tile.setScaleX(1);tile.setScaleY(1);
+                    tile.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(panel,10,true),null));
+                    sourceTapPending=false;
+                    if(!destroyed&&foreground&&tile.isAttachedToWindow()&&tab.equals("Send")&&!busy&&!pickerOpen&&!offerDialog)action.run();
+                }
+            });
+            pulse.start();
+        });
+        return tile;
+    }
+    private int accentSoftForTile(){
+        return android.graphics.Color.rgb(
+            (android.graphics.Color.red(panel)*4+android.graphics.Color.red(accent))/5,
+            (android.graphics.Color.green(panel)*4+android.graphics.Color.green(accent))/5,
+            (android.graphics.Color.blue(panel)*4+android.graphics.Color.blue(accent))/5);
+    }
     private void sendPage(){
         LinearLayout[] rows=busy||cachedSendEmpty!=selected.isEmpty()?null:cachedSendChoices;
         if(rows==null){
@@ -886,9 +940,130 @@ public final class MainActivity extends Activity {
             add(selection,text(selected.size()==1?"1 file":selected.size()+" files  \u00b7  "+android.text.format.Formatter.formatFileSize(this,total),13,fg,true),0);
             for(JSONObject f:selected)add(selection,attachmentRow(f),8);
             add(body,selection,8);
+            if(!busy&&selected.size()==1&&!selected.get(0).optString("name").contains("/")){
+                if(!peer.isEmpty())add(body,button("Recoverable send",false,this::prepareRecoverySend),8);
+                add(body,button("Send to two devices",false,this::chooseTwoRecipients),8);
+            }
         }
         connection();
 
+    }
+    private final Map<String,String> concurrentLabels=new LinkedHashMap<>();
+    private void chooseTwoRecipients(){
+        if(busy||offerDialog||pickerOpen||destroyed||selected.size()!=1)return;
+        final ArrayList<JSONObject> candidates=new ArrayList<>();Set<String> ids=new HashSet<>();
+        for(int i=0;i<nearby.length()&&candidates.size()<32;i++){
+            JSONObject d=nearby.optJSONObject(i);
+            if(d!=null&&d.optBoolean("control")&&d.optString("id").matches("[0-9a-f]{64}")&&!d.optString("id").equals(fingerprint)&&ids.add(d.optString("id")))candidates.add(d);
+        }
+        if(manualDevice!=null&&manualDevice.optBoolean("control")&&manualDevice.optString("id").matches("[0-9a-f]{64}")&&!manualDevice.optString("id").equals(fingerprint)&&ids.add(manualDevice.optString("id"))&&candidates.size()<32)candidates.add(manualDevice);
+        if(candidates.size()<2){message="Open SendNear on two devices, then scan again.";updateStatus();return;}
+        LinearLayout content=stack();add(content,text("Choose exactly two recipients. Both must approve the same file independently.",13,fg,false),0);
+        final ArrayList<CheckBox> boxes=new ArrayList<>();
+        for(JSONObject d:candidates){
+            CheckBox choice=new CheckBox(this);choice.setText(d.optString("name","Device")+" · "+d.optString("id").substring(0,8));choice.setTextColor(fg);choice.setMinHeight(dp(48));
+            choice.setButtonTintList(android.content.res.ColorStateList.valueOf(accent));boxes.add(choice);add(content,choice,4);
+        }
+        TextView error=text("",12,muted,false);add(content,error,6);
+        final ArrayList<JSONObject> recipients=new ArrayList<>();
+        new NearPanel().setTitle("Send to two devices").setView(content).validatePositive(()->{
+            recipients.clear();for(int i=0;i<boxes.size();i++)if(boxes.get(i).isChecked())recipients.add(candidates.get(i));
+            if(recipients.size()!=2){error.setText("Select exactly two different devices.");return false;}return true;
+        }).setNegativeButton("Cancel",null).setPositiveButton("Start both",null).setOnDismissListener(d->finishDialog(()->{
+            if(recipients.size()==2&&!destroyed&&foreground)sendToTwoRecipients(recipients);
+        })).show();
+    }
+    private void sendToTwoRecipients(ArrayList<JSONObject> recipients){
+        if(busy||destroyed||selected.size()!=1)return;
+        final JSONObject item=selected.get(0);
+        final String[] labels={deviceLabel(recipients.get(0)),deviceLabel(recipients.get(1))};
+        concurrentLabels.clear();for(int i=0;i<2;i++)concurrentLabels.put(recipients.get(i).optString("id"),labels[i]);
+        final JSONArray[] outcomes={null};
+        transferPeer="2 recipients";receivingTransfer=false;beginTransfer();tab="History";historyTab=false;
+        perform(()->{
+            try(RecoverySource source=RecoverySource.prepare(this,appRoot,item)){
+                JSONArray files=new JSONArray().put(new JSONObject().put("path",source.path()).put("name",item.getString("name")));
+                JSONArray jobs=new JSONArray();StringBuilder codes=new StringBuilder();
+                for(int i=0;i<2;i++){
+                    JSONObject d=recipients.get(i);String route=verifiedSendRoute(d);
+                    JSONObject plan=obj("offer_prepare").put("card",d.getString("card")).put("files",files);
+                    JSONObject prepared=request(plan);
+                    JSONObject send=obj("offer_send").put("card",d.getString("card")).put("address",route).put("name",deviceName()).put("session",prepared.getString("session")).put("files",files).put("direct",true);
+                    jobs.put(send.toString());if(i>0)codes.append("\n");codes.append(labels[i]).append(": ").append(prepared.getString("code"));
+                }
+                final String codesText=codes.toString();runOnUiThread(()->{if(!destroyed&&busy){message="Compare recipient security codes:\n"+codesText;updateStatus();}});
+                outcomes[0]=request(obj("parallel_send").put("requests",jobs)).getJSONArray("transfers");
+                int complete=0;
+                for(int i=0;i<outcomes[0].length();i++){JSONObject o=outcomes[0].getJSONObject(i);if(o.optString("state").equals("completed")&&o.optString("warning").isEmpty())complete++;}
+                if(complete==2)clearSentSelection();
+                return complete+" of 2 recipients verified";
+            }
+        },null,(ok,detail)->{
+            endTransfer();concurrentLabels.clear();
+            if(destroyed)return;
+            render();
+            if(!ok||outcomes[0]==null)return;
+            LinearLayout results=stack();
+            for(int i=0;i<outcomes[0].length()&&i<2;i++){
+                JSONObject o=outcomes[0].optJSONObject(i);if(o==null)continue;
+                add(results,text(labels[i]+" · "+o.optString("state"),15,fg,true),6);
+                String issue=o.optString("error",o.optString("warning"));if(!issue.isEmpty())add(results,text(issue,12,muted,false),4);
+            }
+            if(!selected.isEmpty())add(results,text("Selection retained. Retry only incomplete recipients.",12,muted,false),10);
+            new NearPanel().setTitle("Transfer results").setView(results).setPositiveButton("Done",null).show();
+        });
+    }
+    private RecoverySource pendingRecoverySource;
+    private void prepareRecoverySend(){
+        if(busy||offerDialog||pickerOpen||destroyed||selected.size()!=1||peer.isEmpty())return;
+        final JSONObject item=selected.get(0);
+        final RecoverySource[] source={null};final JSONObject[] plan={null};
+        perform(()->{
+            source[0]=RecoverySource.prepare(this,appRoot,item);
+            try{
+                JSONObject q=obj("checkpoint_plan");q.put("path",source[0].path());q.put("name",item.getString("name"));
+                plan[0]=request(q);return "Recovery descriptor ready";
+            }catch(Exception ex){source[0].close();source[0]=null;throw ex;}
+        },null,(ok,detail)->{
+            if(!ok||destroyed||!foreground||plan[0]==null){if(source[0]!=null)source[0].close();return;}
+            pendingRecoverySource=source[0];try{showRecoverySend(source[0],plan[0]);}catch(Exception e){pendingRecoverySource=null;source[0].close();message="Cannot open recovery dialog";render();}
+        });
+    }
+    private void showRecoverySend(RecoverySource source,JSONObject plan){
+        LinearLayout content=stack();
+        add(content,text("Single file · paired device. Start the receiver first. Copy this descriptor directly to the verified device. For resume, paste the original descriptor here after reselecting the same file.",13,fg,false),0);
+        add(content,text("Paired identity: "+peer,12,muted,false),8);
+        EditText descriptor=new EditText(this);descriptor.setTextSize(12);descriptor.setTypeface(monoFont);descriptor.setMinLines(3);descriptor.setMaxLines(5);descriptor.setContentDescription("Approved transfer descriptor");descriptor.setText(plan.toString());add(content,descriptor,8);
+        add(content,button("Copy descriptor",false,()->{
+            android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+            if(clipboard!=null)clipboard.setPrimaryClip(ClipData.newPlainText("SendNear recovery descriptor",descriptor.getText().toString()));
+        }),6);
+        EditText route=new EditText(this);route.setSingleLine(true);route.setHint("192.168.1.10:45842");route.setContentDescription("Receiver IPv4 address and port");add(content,route,8);
+        CheckBox retry=new CheckBox(this);retry.setText("Retry temporary network failures");retry.setTextColor(fg);retry.setChecked(true);add(content,retry,6);
+        TextView error=text("",12,muted,false);add(content,error,6);
+        final JSONObject[] approved={null};
+        final String boundPeer=peer;
+        new NearPanel().setTitle("Recoverable send").setView(content).validatePositive(()->{
+            try{
+                if(!boundPeer.equals(peer))throw new IOException("Paired identity changed.");
+                JSONObject spec=new JSONObject(descriptor.getText().toString());
+                String id=spec.getString("recovery_id"),name=spec.getString("name"),hash=spec.getString("hash");long size=spec.getLong("size");
+                if(!id.matches("[0-9a-f]{32}")||!name.equals(plan.getString("name"))||!hash.equals(plan.getString("hash"))||size!=plan.getLong("size"))throw new IOException("Descriptor must match the original selected content.");
+                String target=route.getText().toString().trim();
+                if(!target.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}:[0-9]{1,5}"))throw new IOException("Enter an IPv4 address and port.");
+                String[] parts=target.split(":");for(String octet:parts[0].split("\\."))if(Integer.parseInt(octet)>255)throw new IOException("Invalid IPv4 address.");
+                int port=Integer.parseInt(parts[1]);if(port<1024||port>65535)throw new IOException("Invalid port.");
+                JSONObject q=obj("checkpoint_send");q.put("recovery_id",id);q.put("name",name);q.put("hash",hash);q.put("size",size);
+                q.put("path",source.path());q.put("address",target);q.put("reconnect_attempts",retry.isChecked()?3:0);approved[0]=q;return true;
+            }catch(Exception ex){error.setText(ex.getMessage()==null?"Invalid descriptor":ex.getMessage());return false;}
+        }).setNegativeButton("Cancel",null).setPositiveButton("Start send",null).setOnDismissListener(d->{pendingRecoverySource=null;if(destroyed){source.close();finishDialog(null);return;}finishDialog(()->{
+            if(approved[0]==null||destroyed||!foreground){source.close();return;}
+            transferPeer="paired device";receivingTransfer=false;beginTransfer();tab="History";historyTab=false;
+            perform(()->{
+                try{JSONObject result=request(approved[0]);return "Sent and verified · "+android.text.format.Formatter.formatFileSize(this,result.optLong("resumed_bytes"))+" resumed. Original selection kept.";}
+                finally{source.close();}
+            },null,(ok,detail)->{endTransfer();if(!destroyed)render();});
+        });}).show();
     }
     private View attachmentRow(JSONObject item){
         String name=item.optString("name");File file=new File(item.optString("path"));
@@ -923,12 +1098,72 @@ public final class MainActivity extends Activity {
         TextView who=text(deviceName(),28,fg,true);who.setMaxLines(2);who.setEllipsize(android.text.TextUtils.TruncateAt.END);who.setTypeface(displayFont,Typeface.BOLD);who.setGravity(17);add(c,who,16);
         receiveState=text("",14,fg,true);receiveState.setGravity(17);add(c,receiveState,10);
         receiveHint=text("",13,muted,false);receiveHint.setGravity(17);add(c,receiveHint,10);
-        add(c,button("Receive via QR · one batch",false,()->showOwnQr(true)),20);add(body,c,0);updateReceiveState();
+        add(c,button("Receive via QR · one batch",false,()->showOwnQr(true)),20);
+        if(!busy&&!peer.isEmpty())add(c,button("Recoverable receive",false,this::prepareRecoveryReceive),8);
+        add(body,c,0);updateReceiveState();
+    }
+    private void prepareRecoveryReceive(){
+        if(busy||offerDialog||pickerOpen||destroyed||peer.isEmpty())return;
+        final String boundPeer=peer;
+        final JSONArray[] routes={null};
+        perform(()->{routes[0]=request(obj("local_addresses")).getJSONArray("addresses");return "Choose a local receive address";},null,(ok,detail)->{
+            if(!ok||destroyed||!foreground||routes[0]==null||!boundPeer.equals(peer))return;
+            if(routes[0].length()==0){message="Connect to a local network first.";render();return;}
+            showRecoveryReceive(routes[0],boundPeer);
+        });
+    }
+    private void showRecoveryReceive(JSONArray routes,String boundPeer){
+        LinearLayout content=stack();
+        add(content,text("Receive one file from your explicitly paired device. Paste its approved recovery descriptor. Incomplete data stays private until verified.",13,fg,false),0);
+        add(content,text("Paired identity: "+boundPeer,12,muted,false),8);
+        EditText descriptor=new EditText(this);descriptor.setTextSize(12);descriptor.setTypeface(monoFont);descriptor.setMinLines(3);descriptor.setMaxLines(5);descriptor.setContentDescription("Approved transfer descriptor");descriptor.setHint("Paste descriptor from sender");descriptor.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4096)});add(content,descriptor,8);
+        EditText route=new EditText(this);route.setSingleLine(true);route.setContentDescription("Local receiver IPv4 address and port");route.setText(routes.optString(0)+":45842");add(content,route,8);
+        StringBuilder list=new StringBuilder();for(int i=0;i<routes.length();i++){if(i>0)list.append("\n");list.append(routes.optString(i));}
+        add(content,text("Local addresses:\n"+list,12,muted,false),4);
+        add(content,button("Copy receive address",false,()->{
+            android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+            if(clipboard!=null)clipboard.setPrimaryClip(ClipData.newPlainText("SendNear receiver address",route.getText().toString().trim()));
+        }),6);
+        CheckBox resume=new CheckBox(this);resume.setText("Resume retained data");resume.setTextColor(fg);add(content,resume,6);
+        CheckBox retry=new CheckBox(this);retry.setText("Retry temporary network failures");retry.setTextColor(fg);retry.setChecked(true);add(content,retry,6);
+        TextView error=text("",12,muted,false);add(content,error,6);
+        final JSONObject[] approved={null};
+        new NearPanel().setTitle("Recoverable receive").setView(content).validatePositive(()->{
+            try{
+                if(!boundPeer.equals(peer))throw new IOException("Paired identity changed.");
+                JSONObject spec=new JSONObject(descriptor.getText().toString());
+                String id=spec.getString("recovery_id"),name=spec.getString("name"),hash=spec.getString("hash");long size=spec.getLong("size");
+                SelectionExtras.safe(name);
+                if(name.startsWith(".")||!id.matches("[0-9a-f]{32}")||!hash.matches("[0-9a-f]{64}")||size<0||size>SelectionImport.MAX)throw new IOException("Invalid recovery descriptor.");
+                String address=route.getText().toString().trim();int colon=address.lastIndexOf(':');
+                if(colon<=0)throw new IOException("Enter a local IPv4 address and port.");
+                String ip=address.substring(0,colon);boolean known=false;
+                for(int i=0;i<routes.length();i++)if(ip.equals(routes.optString(i)))known=true;
+                int port=Integer.parseInt(address.substring(colon+1));
+                if(!known||port<1024||port>65535)throw new IOException("Choose one of the listed local addresses and a port from 1024 to 65535.");
+                JSONObject q=obj(resume.isChecked()?"checkpoint_resume_receive":"checkpoint_receive");
+                q.put("recovery_id",id);q.put("name",name);q.put("hash",hash);q.put("size",size);
+                q.put("address",address);q.put("reconnect_attempts",retry.isChecked()?3:0);approved[0]=q;return true;
+            }catch(Exception ex){error.setText(ex.getMessage()==null?"Invalid recovery descriptor":ex.getMessage());return false;}
+        }).setNegativeButton("Cancel",null).setPositiveButton("Start receiving",null).setOnDismissListener(d->finishDialog(()->{
+            if(approved[0]==null||destroyed||!foreground)return;
+            receivingTransfer=true;transferPeer="paired device";beginTransfer();tab="History";historyTab=false;
+            final ArrayList<JSONObject> saved=new ArrayList<>();
+            perform(()->{
+                JSONObject result=request(approved[0]);saving=new SavingProgress("Preparing to save",0,0);
+                return sharedInbox.publishBatch(result,saved,(phase,done,total)->{saving=new SavingProgress(phase,done,total);});
+            },null,(ok,detail)->{
+                saving=new SavingProgress("",0,0);endTransfer();
+                if(ok){Map<String,Feedback.Action> actions=new LinkedHashMap<>();actions.put("Open activity",new Feedback.Action("history",""));
+                    feedbackEvent(saved.size()==1?"received":"failed",approved[0].optString("recovery_id"),saved.size()==1?"File received":"Verified file retained",detail,actions);}
+                if(!destroyed)render();
+            });
+        })).show();
     }
     private void updateReceiveState(){
         if(receiveState==null||receiveHint==null)return;
         String state=busy&&transferRunning?(receivingTransfer?"Receiving files":"Sending files"):busy?"Preparing":!visible?"Hidden from nearby devices":presenceReady?"Ready to receive":"Waiting for local network";
-        String hint=busy?"See transfer status below.":!visible?"Enable visibility in Settings to receive.":presenceReady?"Choose this device on the sender.":"Check Wi-Fi or use connection diagnostics in Settings.";
+        String hint=busy?"See transfer status below.":!visible?"Enable visibility in Settings to receive.":presenceReady?"Choose this device from SendNear on another phone or PC.":"Check Wi-Fi or use connection diagnostics in Settings.";
         if(!L(state).contentEquals(receiveState.getText()))receiveState.setText(L(state));
         if(!L(hint).contentEquals(receiveHint.getText()))receiveHint.setText(L(hint));
         receiveState.setTextColor(visible&&presenceReady?fg:muted);
@@ -943,18 +1178,45 @@ public final class MainActivity extends Activity {
     private void openHistoryFolder(String folder){
         try{sharedInbox.openFolder(folder);}catch(Exception e){new NearPanel().setTitle("Saved folder").setMessage(folder+"\nYour device has no compatible file browser for opening this folder directly.").setPositiveButton("Done",null).show();}
     }
+    private void openHistoryFile(JSONObject row){
+        if(offerDialog||pickerOpen||destroyed)return;
+        try{
+            if(!sharedInbox.available(row))throw new IOException("The received file is no longer available.");
+            if(!SharedInbox.isApk(row)){sharedInbox.open(row);return;}
+            offerDialog=true;
+            boolean allowed=getPackageManager().canRequestPackageInstalls();
+            String detail=row.optString("name")+"\n\n"+(allowed?
+                "Android will verify the package and ask you to confirm installation. Only install apps from sources you trust.":
+                "Android requires permission for SendNear to open the package installer. If you choose to allow it, return here and tap Install again.");
+            new NearPanel().setTitle(allowed?"Install APK?":"Allow APK installation?").setMessage(detail).setNegativeButton("Cancel",null)
+                .setPositiveButton(allowed?"Continue":"Open Android settings",(dialog,which)->{
+                    try{
+                        if(allowed)sharedInbox.installApk(row);
+                        else startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));
+                    }catch(Exception ex){message="Cannot open installer: "+ex.getMessage();render();}
+                }).setOnDismissListener(d->finishDialog(null)).show();
+        }catch(Exception ex){offerDialog=false;new NearPanel().setTitle("File unavailable").setMessage(ex.getMessage()==null?"No compatible viewer is available.":ex.getMessage()).setPositiveButton("Done",null).show();}
+    }
     private void historyMenu(JSONObject row){
         if(offerDialog||pickerOpen||(busy&&!transferRunning))return;
         offerDialog=true;final int[] picked={-1};
-        String[] historyActions=busy?new String[]{"Open file","Show in folder","Information"}:new String[]{"Open file","Show in folder","Information","Delete from history"};
+        String open=SharedInbox.isApk(row)?"Install APK":"Open file";
+        String[] historyActions=busy?new String[]{open,"Show in folder","Information"}:new String[]{open,"Show in folder","Information","Send again","Delete from history"};
         new NearPanel().setTitle(row.optString("name")).setItems(historyActions,(d,i)->picked[0]=i).setNegativeButton("Cancel",null)
             .setOnDismissListener(d->finishDialog(()->{
                 try{
                     switch(picked[0]){
-                    case 0:sharedInbox.open(row);break;
+                    case 0:openHistoryFile(row);break;
                     case 1:openHistoryFolder(row.optString("folder"));break;
                     case 2:new NearPanel().setTitle("File information").setMessage(row.optString("name")+"\n"+android.text.format.Formatter.formatFileSize(this,row.optLong("bytes"))+"\n"+java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(row.optLong("date")))+"\n"+row.optString("folder")).setPositiveButton("Done",null).show();break;
-                    case 3:sharedInbox.hide(row);render();break;
+                    case 3:
+                          if(!busy){
+                              if(!sharedInbox.available(row))throw new IOException("The received file is no longer available.");
+                              final Uri uri=Uri.parse(row.getString("uri"));
+                              perform(()->commitExtras(SelectionImport.stage(this,Collections.singletonList(uri),selected.size(),selectedBytes())),()->{selectedDeviceId="";tab="Send";render();});
+                          }
+                          break;
+                      case 4:sharedInbox.hide(row);render();break;
                     }
                 }catch(Exception e){new NearPanel().setTitle("File unavailable").setMessage("The file may have moved or no compatible viewer is installed.").setPositiveButton("Done",null).show();}
             })).show();
@@ -964,17 +1226,95 @@ public final class MainActivity extends Activity {
     private ArrayList<File> historyPending=new ArrayList<>();
     private int historyLimit=20;
     private boolean historyLoading;
+    private LinearLayout attemptHost;
+    private boolean attemptsLoading;
+    private long nextAttemptsRefresh;
+    private String attemptSignature="";
+    private void activityTabs(){
+        LinearLayout tabs=new LinearLayout(this);
+        Button received=button("Received",historyTab,()->{if(!historyTab){historyTab=true;render();}});
+        Button transfers=button("Transfers",!historyTab,()->{if(historyTab){historyTab=false;render();}});
+        received.setEnabled(true);transfers.setEnabled(true);
+        received.setSelected(historyTab);transfers.setSelected(!historyTab);
+        tabs.addView(received,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams right=new LinearLayout.LayoutParams(0,-2,1);right.leftMargin=dp(8);
+        tabs.addView(transfers,right);add(body,tabs,0);
+    }
+    private void refreshAttempts(){
+        final LinearLayout host=attemptHost;
+        if(host==null||historyTab||!tab.equals("History")||!foreground||attemptsLoading||android.os.SystemClock.uptimeMillis()<nextAttemptsRefresh)return;
+        attemptsLoading=true;nextAttemptsRefresh=android.os.SystemClock.uptimeMillis()+1000;
+        final boolean running=busy;
+        historyWorker.execute(()->{
+            JSONArray rows=null;String error="";
+            try{
+                JSONObject q=obj(running?"transfer_active_list":"transfer_history");
+                if(!running)q.put("limit",30);
+                rows=request(q).optJSONArray(running?"transfers":"attempts");
+                if(rows==null)throw new IOException("Transfer records unavailable");
+            }catch(Exception ex){error=ex.getMessage();}
+            final JSONArray records=rows;final String failure=error;
+            runOnUiThread(()->{
+                attemptsLoading=false;
+                if(destroyed||historyTab||!tab.equals("History")||attemptHost!=host)return;
+                String signature=running+"|"+(records==null?failure:records.toString());
+                if(signature.equals(attemptSignature))return;
+                attemptSignature=signature;host.removeAllViews();
+                if(records==null){add(host,text("Transfer records temporarily unavailable. Refreshing automatically.",13,muted,false),12);return;}
+                if(records.length()==0){add(host,text(running?"Preparing transfer":"No transfer attempts yet",18,fg,true),18);
+                    add(host,text(running?"Waiting for the engine.":"Your sent and received transfer outcomes appear here.",13,muted,false),6);return;}
+                add(host,text(running?"Active transfers":"Recent attempts",15,fg,true),14);
+                for(int i=0;i<records.length();i++){
+                    JSONObject row=records.optJSONObject(i);if(row==null)continue;
+                    String id=row.optString("id"),shortId=id.length()>8?id.substring(0,8):id;
+                    LinearLayout card=box();boolean receive=row.optString("direction").equals("receive");
+                    String state=row.optString("state","unknown");
+                    if(running){
+                        long phase=row.optLong("phase"),done=row.optLong("completed_bytes"),total=row.optLong("total_bytes");
+                        state=row.optBoolean("cancel_requested")?"Cancelling":row.optBoolean("pause_requested")?"Pausing":row.optBoolean("reconnecting")?"Reconnecting":
+                            phase==1?"Waiting for approval":phase==2?"Preparing":phase==3?"Transferring":phase==5?"Verifying":phase==4?"Finalizing":"Preparing";
+                        String recipient=concurrentLabels.get(row.optString("peer"));
+                        add(card,text((receive?"Receiving":"Sending")+(recipient==null?"":" · "+recipient)+" · "+state,15,fg,true),0);
+                        if(total>0){add(card,text(android.text.format.Formatter.formatFileSize(this,done)+" / "+android.text.format.Formatter.formatFileSize(this,total),13,muted,false),6);
+                            ProgressBar p=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);p.setMax(100);p.setProgress((int)Math.min(99,100.0*done/total));
+                            p.setIndeterminate(phase!=3&&phase!=5);p.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));add(card,p,8);}
+                        add(card,text("Transfer "+shortId,12,muted,false),6);
+                        if(row.optBoolean("can_pause")){
+                            Button pause=button("Pause transfer",false,()->{
+                                historyWorker.execute(()->{try{JSONObject q=obj("transfer_pause");q.put("id",id);boolean accepted=request(q).optBoolean("pause_requested");runOnUiThread(()->{message=accepted?"Pause requested":"Transfer can no longer pause";updateStatus();});}
+                                catch(Exception ex){runOnUiThread(()->{message="Could not pause transfer";updateStatus();});}});
+                            });pause.setEnabled(true);add(card,pause,8);
+                        }
+                        if(row.optBoolean("can_cancel")){Button cancel=button("Cancel transfer",false,()->{
+                            historyWorker.execute(()->{try{boolean accepted=engineClient.cancel(id);runOnUiThread(()->{if(accepted){if(concurrentLabels.isEmpty())cancelRequested=true;message="Cancellation requested";updateStatus();}});}catch(Exception ex){runOnUiThread(()->{message="Could not cancel transfer";updateStatus();});}});
+                        });cancel.setEnabled(true);add(card,cancel,8);}
+                    }else{
+                        String label=state.isEmpty()?"Unknown":state.substring(0,1).toUpperCase(java.util.Locale.ROOT)+state.substring(1);
+                        add(card,text((receive?"Receive":"Send")+" · "+label,15,fg,true),0);
+                        long stamp=row.optLong("finished",row.optLong("started"));
+                        String date=stamp>0?java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(new java.util.Date(stamp*1000)):"";
+                        add(card,text(date+" · "+shortId,12,muted,false),6);
+                        if(state.equals("paused"))add(card,text(receive?"Open Receive, choose Recoverable receive, and reuse the original descriptor with Resume retained data enabled.":"Reselect the original file and reuse the same recovery descriptor on both devices.",12,muted,false),6);
+                    }
+                    add(host,card,8);
+                }
+            });
+        });
+    }
     private void historyPage(){
+        attemptHost=null;
+        if(!historyTab){activityTabs();attemptHost=stack();attemptSignature="";nextAttemptsRefresh=0;add(body,attemptHost,8);add(attemptHost,text("Loading transfer records…",13,muted,false),8);refreshAttempts();return;}
         LinearLayout target=body;
         if(!historyLoading){historyLoading=true;historyWorker.execute(()->{
             ArrayList<JSONObject> rows=sharedInbox.history();ArrayList<File> pending=sharedInbox.pendingFiles();
             runOnUiThread(()->{historyLoading=false;if(destroyed)return;historyRows=rows;historyPending=pending;
-                if(tab.equals("History")&&body!=null){body.removeAllViews();drawHistory(rows,pending);}
+                if(tab.equals("History")&&historyTab&&body==target){body.removeAllViews();drawHistory(rows,pending);}
             });
         });}
         drawHistory(historyRows,historyPending);
     }
     private void drawHistory(ArrayList<JSONObject> entries,ArrayList<File> pending){
+        activityTabs();
         LinearLayout actions=new LinearLayout(this);actions.setGravity(android.view.Gravity.CENTER_VERTICAL);
         Button folder=button("Open folder",false,()->{
             String[] folders={"Download/SendNear/","Pictures/SendNear/","Movies/SendNear/"};
@@ -1004,6 +1344,10 @@ public final class MainActivity extends Activity {
             LinearLayout labels=stack();item.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
             TextView filename=text(name,15,fg,true);filename.setMaxLines(2);filename.setEllipsize(android.text.TextUtils.TruncateAt.END);add(labels,filename,0);
             TextView meta=text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(new java.util.Date(row.optLong("date")))+"  \u00b7  "+android.text.format.Formatter.formatFileSize(this,row.optLong("bytes")),12,muted,false);meta.setMaxLines(2);add(labels,meta,4);
+            String primary=SharedInbox.isApk(row)?"Install APK":"Open file";
+            if(SharedInbox.isApk(row)){TextView install=text("Install APK",12,accent,true);add(labels,install,4);}
+            item.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x18808080),shape(Color.TRANSPARENT,10,false),null));
+            item.setFocusable(true);item.setContentDescription(primary+": "+name);item.setOnClickListener(v->openHistoryFile(row));
             item.addView(iconAction("more","Actions for "+name,()->historyMenu(row)));add(body,item,2);
         }
         int old=0;
@@ -1016,7 +1360,7 @@ public final class MainActivity extends Activity {
         if(entries.size()>historyLimit)add(body,button("Show more received files",false,()->{historyLimit=Math.min(entries.size(),historyLimit+20);body.removeAllViews();drawHistory(historyRows,historyPending);}),8);
         if(n==0&&old==0)add(body,text(historyLoading?"Loading received files…":"No received files yet.",15,muted,false),20);
     }
-    private void settingsPage(){section("APPEARANCE");LinearLayout themeRow=box();add(themeRow,settingRow("Theme",new String[]{"System","Light","Dark"}[Math.max(0,Math.min(2,getPreferences(0).getInt("theme_mode",0)))],()->{new NearPanel().setTitle("Appearance").setSingleChoiceItems(new String[]{"System","Light","Dark"},getPreferences(0).getInt("theme_mode",0),(dialog,which)->{getPreferences(0).edit().putInt("theme_mode",which).apply();dialog.dismiss();recreate();}).setNegativeButton("Cancel",null).show();}),0);add(body,themeRow,8);
+    private void settingsPage(){section("APPEARANCE");LinearLayout themeRow=box();add(themeRow,settingRow("Theme",new String[]{"System","Light","Dark"}[Math.max(0,Math.min(2,getPreferences(0).getInt("theme_mode",2)))],()->{new NearPanel().setTitle("Appearance").setSingleChoiceItems(new String[]{"System","Light","Dark"},getPreferences(0).getInt("theme_mode",2),(dialog,which)->{getPreferences(0).edit().putInt("theme_mode",which).apply();dialog.dismiss();recreate();}).setNegativeButton("Cancel",null).show();}),0);add(body,themeRow,8);
         Switch black=new Switch(this);tintSwitch(black);black.setText(L("Pure black in dark mode"));black.setTextColor(fg);black.setChecked(getPreferences(0).getBoolean("oled",false));black.setOnCheckedChangeListener((v,on)->{getPreferences(0).edit().putBoolean("oled",on).commit();recreate();});add(themeRow,black,10);
         String[] palettes={"Ember","Ocean","Forest","Slate","Custom"};add(themeRow,settingRow("Accent",getPreferences(0).getString("accent","Slate"),()->new NearPanel().setTitle("Accent color").setSingleChoiceItems(palettes,java.util.Arrays.asList(palettes).indexOf(getPreferences(0).getString("accent","Slate")),(d,i)->{getPreferences(0).edit().putString("accent",palettes[i]).commit();d.dismiss();recreate();}).setNegativeButton("Cancel",null).show()),8);
         add(themeRow,settingRow("Custom color",String.format(java.util.Locale.ROOT,"#%06X",getPreferences(0).getInt("custom_accent",0xc0451d)),this::chooseCustomAccent),0);
@@ -1035,7 +1379,7 @@ public final class MainActivity extends Activity {
         feedbackSettings();receiveSettings();section("THIS DEVICE");LinearLayout c=box();Switch visibility=new Switch(this);tintSwitch(visibility);visibility.setText(L("Visible to nearby devices"));visibility.setTextColor(fg);visibility.setChecked(visible);visibility.setEnabled(!busy);visibility.setOnCheckedChangeListener((v,on)->{visible=on;getPreferences(0).edit().putBoolean("visible",on).apply();if(on)refreshIdentity();else{stopVisibility();message="Hidden from nearby devices";render();}});add(c,visibility,0);add(c,deviceCard(deviceName(),"This phone",true,false,null),8);add(c,button("Rename device",false,this::renameDevice),8);add(c,button(showIdentityDetails?"Hide security details":"Security details",false,()->{showIdentityDetails=!showIdentityDetails;render();}),8);if(showIdentityDetails){c.addView(identityMosaic(fingerprint));add(c,text(fingerprint.isEmpty()?"Preparing identity…":fingerprint,12,muted,false),6);}add(body,c,8);section("TRUSTED DEVICE");
         LinearLayout p=box();add(p,text(peer.isEmpty()?"No saved device":showIdentityDetails?peer:"One saved device",14,fg,true),0);add(p,button("Pair with a QR code",false,this::pairSheet),8);if(!verifiedPeers.isEmpty()&&!peer.equals(verifiedPeers.keySet().iterator().next()))add(p,button("Trust QR-connected device",false,this::trustConnected),8);add(p,button("Trust a verified device card",false,this::pairDialog),8);
         Switch auto=new Switch(this);tintSwitch(auto);auto.setText("Send on selecting trusted recipient");auto.setTextColor(fg);auto.setEnabled(!peer.isEmpty());auto.setChecked(getPreferences(0).getBoolean("automatic_send",false));auto.setOnCheckedChangeListener((v,on)->getPreferences(0).edit().putBoolean("automatic_send",on).commit());add(p,auto,8);if(!peer.isEmpty())add(p,button("Forget device",false,()->new NearPanel().setMessage("Remove this trusted device?").setNegativeButton("Cancel",null).setPositiveButton("Forget",(a,b)->perform(()->{request(obj("forget"));peer="";getPreferences(0).edit().remove("quick_peer").remove("automatic_send").commit();return "Device forgotten";})).show()),8);add(body,p,8);
-        section("SYSTEM INTEGRATION");add(body,text("SendNear is available in the Android share sheet. Shared files are added to your selection, never sent automatically.",13,muted,false),8);section("ABOUT");add(body,button("Privacy and security",false,()->new NearPanel().setTitle("Privacy and security").setMessage("SendNear discovers devices on the attached local network. Files are encrypted in transit and verified before publication. Favorites do not grant trust. Quick receive is restricted to an explicitly verified certificate. No cloud account is required.").setPositiveButton("Done",null).show()),8);add(body,text("SendNear • Internal beta\nEncrypted transfers with explicit approval.\nUp to 32 files and 64 GiB per batch, subject to free storage. Keep both apps open.",13,muted,false),8);
+        section("SYSTEM INTEGRATION");add(body,text("SendNear is available in the Android share sheet. Shared files are added to your selection, never sent automatically.",13,muted,false),8);section("ABOUT");add(body,settingRow("About SendNear","Version, project links and support",this::showAbout),8);add(body,settingRow("Privacy and security","Local transfers and device trust",this::showPrivacy),4);
         section("CONNECTION");LinearLayout network=box();add(network,settingRow("Network port",String.valueOf(getPreferences(0).getInt("control_port",45843)),this::changePort),0);add(network,settingRow("Connection diagnostics","",this::diagnostics),0);if(visible&&!presenceReady)add(network,button("Retry visibility",false,this::refreshIdentity),8);add(body,network,8);
     }
     private void diagnostics(){perform(()->{JSONArray local=request(obj("local_addresses")).getJSONArray("addresses");JSONArray found=request(obj("nearby")).getJSONArray("devices");nearby=found;return "Local IPv4 routes: "+local.length()+"; nearby devices: "+found.length()+". "+(!visible?"Visibility is off. Enable it to receive.":!presenceReady?"Visibility was not confirmed. Retry visibility.":local.length()==0?"Connect both devices to the same local network.":found.length()==0?"Open SendNear on the other device on the same network; check isolation or VPN, then scan or connect manually.":"Discovery is working; identity and transfer connectivity are verified on send.");});}
@@ -1051,13 +1395,14 @@ public final class MainActivity extends Activity {
         }catch(Exception e){pickerOpen=false;message="Cannot open QR scanner";render();}
     }
     private final class NearPanel {
-        private CharSequence title="",messageText="";private View content;
+        private CharSequence title="",messageText="";private View content;private boolean centeredTitle;
         private String[] items;private int checked=-1;private android.content.DialogInterface.OnClickListener itemAction;
         private final ArrayList<String> labels=new ArrayList<>();
         private final ArrayList<Integer> ids=new ArrayList<>();
         private final ArrayList<android.content.DialogInterface.OnClickListener> callbacks=new ArrayList<>();
         private android.content.DialogInterface.OnDismissListener dismiss;private java.util.function.BooleanSupplier positiveValidation;
         NearPanel setTitle(CharSequence v){title=v;return this;}
+        NearPanel centerTitle(){centeredTitle=true;return this;}
         NearPanel setMessage(CharSequence v){messageText=v;return this;}
         NearPanel setView(View v){content=v;return this;}
         NearPanel setItems(String[] v,android.content.DialogInterface.OnClickListener c){items=v;itemAction=c;return this;}
@@ -1071,7 +1416,7 @@ public final class MainActivity extends Activity {
         android.app.Dialog show(){
             android.app.Dialog d=new android.app.Dialog(MainActivity.this);d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
             LinearLayout card=stack();card.setPadding(dp(20),dp(18),dp(20),dp(16));card.setBackground(shape(panel,20,true));
-            if(title.length()>0){TextView h=text(title.toString(),20,fg,true);h.setTypeface(displayFont,Typeface.BOLD);add(card,h,0);}
+            if(title.length()>0){TextView h=text(title.toString(),20,fg,true);h.setTypeface(displayFont,Typeface.BOLD);if(centeredTitle)h.setGravity(17);markHeading(h);add(card,h,0);}
             ScrollView scroll=new ScrollView(MainActivity.this);scroll.setFillViewport(false);
             LinearLayout inner=stack();if(messageText.length()>0)add(inner,text(messageText.toString(),14,fg,false),8);
             if(content!=null){styleInputs(content);add(inner,content,8);}
@@ -1094,6 +1439,68 @@ public final class MainActivity extends Activity {
         toggle.setMinHeight(dp(48));toggle.setTypeface(bodyFont);toggle.setTextSize(14);
         toggle.setThumbTintList(new android.content.res.ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{accent,muted}));
         toggle.setTrackTintList(new android.content.res.ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{accentSoft,sunken}));
+    }
+    private ImageView brandLogo(){
+        ImageView logo=new ImageView(this);logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        logo.setImageResource(getResources().getIdentifier(darkAppearance?"sendnear_lockup_light":"sendnear_lockup_dark","drawable",getPackageName()));
+        return logo;
+    }
+    private void openProjectLink(ProjectLinks.Destination destination){
+        try{
+            Intent link=new Intent(Intent.ACTION_VIEW,Uri.parse(destination.url));
+            link.addCategory(Intent.CATEGORY_BROWSABLE);
+            startActivity(link);
+        }catch(android.content.ActivityNotFoundException|SecurityException ex){
+            Toast.makeText(this,"No app available to open this link",Toast.LENGTH_SHORT).show();
+        }
+    }
+    private View aboutLink(String glyph,String heading,String detail,ProjectLinks.Destination destination){
+        LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(58));row.setPadding(dp(10),dp(9),dp(10),dp(9));
+        row.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x20808080),shape(sunken,10,true),null));
+        if(glyph.equals("github")){
+            ImageView icon=new ImageView(this);icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            icon.setImageResource(getResources().getIdentifier("ic_project_github","drawable",getPackageName()));icon.setColorFilter(fg);
+            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            row.addView(icon,new LinearLayout.LayoutParams(dp(22),dp(22)));
+        }else row.addView(new UiGlyph(this,glyph,fg),new LinearLayout.LayoutParams(dp(22),dp(22)));
+        LinearLayout copy=stack();LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,-2,1);cp.leftMargin=dp(12);row.addView(copy,cp);
+        add(copy,text(heading,14,fg,true),0);add(copy,text(detail,12,muted,false),3);
+        row.addView(new UiGlyph(this,"external",muted),new LinearLayout.LayoutParams(dp(18),dp(18)));
+        row.setFocusable(true);row.setContentDescription(heading+", "+detail+", opens external link");
+        row.setOnClickListener(v->openProjectLink(destination));return row;
+    }
+    private void showPrivacy(){
+        if(busy||offerDialog||pickerOpen||destroyed)return;
+        new NearPanel().setTitle("Privacy and security").setMessage(ProjectLinks.PRIVACY)
+            .setPositiveButton("Done",null).show();
+    }
+    private void showAbout(){
+        if(busy||offerDialog||pickerOpen||destroyed)return;
+        LinearLayout content=stack();content.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        ImageView logo=brandLogo();logo.setContentDescription("SendNear");
+        content.addView(logo,new LinearLayout.LayoutParams(dp(212),dp(46)));
+        TextView version=text("Version "+appVersion(),12,muted,false);version.setGravity(17);add(content,version,8);
+        TextView headline=text("Big files. Short distances.",20,fg,true);headline.setTypeface(displayFont,Typeface.BOLD);headline.setGravity(17);add(content,headline,16);
+        TextView intro=text("Share files directly between Windows PCs and Android phones. Fast, private by design, and built for everyday use.",14,muted,false);intro.setGravity(17);add(content,intro,8);
+        LinearLayout features=new LinearLayout(this);features.setGravity(17);
+        for(String label:new String[]{"Direct transfers","Encrypted","Verified files"}){
+            TextView item=text(label,12,fg,true);item.setGravity(17);item.setPadding(dp(4),dp(9),dp(4),dp(9));
+            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,-2,1);features.addView(item,params);
+        }
+        add(content,features,10);
+        View lineView=new View(this);lineView.setBackgroundColor(line);content.addView(lineView,new LinearLayout.LayoutParams(-1,dp(1)));
+        add(content,aboutLink("github","GitHub","Source code and project updates",ProjectLinks.Destination.REPOSITORY),14);
+        add(content,aboutLink("receive","Downloads","Official releases and checksums",ProjectLinks.Destination.RELEASES),6);
+        add(content,aboutLink("paypal","Support development","Optional contribution via PayPal",ProjectLinks.Destination.SUPPORT),6);
+        add(content,aboutLink("shield","Security","Public security documentation",ProjectLinks.Destination.SECURITY),6);
+        TextView privacy=text("Transfers stay on your local network. Your history and preferences stay on your device. No cloud account required.",12,muted,false);privacy.setGravity(17);add(content,privacy,14);
+        TextView external=text("Links open outside SendNear. Support is optional.",11,muted,false);external.setGravity(17);add(content,external,8);
+        new NearPanel().setTitle("About SendNear").centerTitle().setView(content).setPositiveButton("Done",null).show();
+    }
+    private String appVersion(){
+        try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
+        catch(android.content.pm.PackageManager.NameNotFoundException ex){return "version unavailable";}
     }
     private void infoRow(LinearLayout content,String label,String value){
         TextView heading=text(label,11,muted,true);add(content,heading,12);
@@ -1118,6 +1525,7 @@ public final class MainActivity extends Activity {
                 infoRow(content,"LOCAL IP",ip);
                 infoRow(content,"PORT",presenceReady&&visible?String.valueOf(getPreferences(0).getInt("control_port",45843)):"Not listening");
                 infoRow(content,"VISIBILITY",!visible?"Hidden":presenceReady?"Ready to receive":"Not confirmed");
+                infoRow(content,"IDENTITY",fingerprint.isEmpty()?"Not available":fingerprint);
                 final boolean[] qr={false};
                 new NearPanel().setTitle("Device information").setView(content)
                     .setNeutralButton("Pairing code",(d,w)->qr[0]=true)
@@ -1295,5 +1703,5 @@ public final class MainActivity extends Activity {
         if(code==2&&export!=null&&data.getData()!=null){File source=export;Uri target=data.getData();queuePicker(()->{try(InputStream in=new FileInputStream(source);OutputStream out=getContentResolver().openOutputStream(target,"w")){if(out==null)throw new IOException("Cannot open destination");byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}return "Copy saved";});}
     }
     private void transfer(boolean send){saveForm();boolean manual=advanced;String target=endpoint;boolean isListener=listener;if(manual&&target.isEmpty()){message="Enter an address or choose an automatic connection.";render();return;}Runnable start=()->perform(()->{JSONObject j=obj(send?"send":"receive");String dest=target;boolean host=isListener;if(!manual){host=!send;if(host){JSONArray a=request(obj("local_addresses")).getJSONArray("addresses");if(a.length()!=1)throw new IOException("Choose a local address in Connection options.");dest=a.getString(0)+":45842";}else{JSONObject q=obj("discover");q.put("role","send");JSONArray a=request(q).getJSONArray("addresses");if(a.length()==0)throw new IOException("Start receiving on your trusted device, then try again.");dest=a.getString(0);}}j.put("address",dest);j.put("listen",host);ArrayList<File> temporary=new ArrayList<>();ArrayList<android.os.ParcelFileDescriptor> handles=new ArrayList<>();try{if(send)j.put("files",transferSelection(temporary,handles));JSONObject r=request(j);if(send)clearSentSelection();return r.optString("message")+" · "+r.optInt("count")+" files";}finally{closeTransferSources(temporary,handles);}});if(send)start.run();else new NearPanel().setTitle("Receive from trusted device?").setMessage("Accept one batch of up to 32 files from your paired device. Files remain private until you save a copy.").setNegativeButton("Cancel",null).setPositiveButton("Receive",(a,b)->start.run()).show();}
-    @Override protected void onDestroy(){cancelNavigationMotion();cachedSettings=null;cachedSendChoices=null;thumbnailCache.evictAll();destroyed=true;foreground=false;stopVisibility();visibilityWorker.shutdown();inboxWorker.shutdownNow();discoveryWorker.shutdownNow();legacyOfferWorker.shutdownNow();probeWorker.shutdownNow();historyWorker.shutdownNow();previews.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){if(pendingRecoverySource!=null){pendingRecoverySource.close();pendingRecoverySource=null;}cancelNavigationMotion();cachedSettings=null;cachedSendChoices=null;thumbnailCache.evictAll();destroyed=true;foreground=false;stopVisibility();visibilityWorker.shutdown();inboxWorker.shutdownNow();discoveryWorker.shutdownNow();legacyOfferWorker.shutdownNow();probeWorker.shutdownNow();historyWorker.shutdownNow();previews.shutdownNow();super.onDestroy();}
 }

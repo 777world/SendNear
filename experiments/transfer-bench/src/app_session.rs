@@ -1,5 +1,11 @@
 //! Manually paired, consent-gated beta file sessions. No discovery trust.
 use super::{Result, disk, verify};
+use crate::domain::manifest::{Manifest, ManifestEntry, add_size, valid_relative_path, validate_count, validate_relative_paths};
+use crate::domain::progress::Phase;
+use crate::protocol::manifest::{read as frame_read, write as frame_write};
+#[cfg(test)]
+use crate::domain::manifest::valid_name;
+
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
     pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName},
@@ -16,10 +22,15 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
+#[cfg(any(windows,target_os="android"))]
+#[path="checkpoint.rs"]
+pub(crate) mod checkpoint;
+#[cfg(windows)]
+#[path="folder.rs"]
+mod folder;
 pub(super) const ALPN: &[u8] = b"sendnear-app/1";
 // Large-file policy shared by offers and manifests. Storage is checked separately.
-pub(super) const MAX_FILE: u64 = 64 * 1024 * 1024 * 1024;
-pub(super) const MAX_TOTAL: u64 = 64 * 1024 * 1024 * 1024;
+pub(super) use crate::domain::manifest::{MAX_FILE, MAX_TOTAL};
 fn default_alias(cert: &CertificateDer) -> String {
     const A: [&str; 32] = [
         "Quiet", "Silver", "Amber", "Velvet", "Blue", "Ivory", "Golden", "Slate", "Crimson",
@@ -37,7 +48,6 @@ fn default_alias(cert: &CertificateDer) -> String {
     let b = hash.as_bytes();
     format!("{} {}", A[(b[0] & 31) as usize], B[(b[1] & 31) as usize])
 }
-const MAX_FILES: usize = 32;
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -146,148 +156,6 @@ pub(super) fn tls_for(
     s.max_early_data_size = 0;
     s.send_tls13_tickets = 0;
     Ok((c, s, remote))
-}
-fn valid_name(n: &str) -> bool {
-    if n.is_empty()
-        || n.len() > 180
-        || n == "."
-        || n == ".."
-        || n.ends_with(['.', ' '])
-        || n.chars().any(|c| {
-            c.is_control()
-                || "/\\:<>|\"?*".contains(c)
-                || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-        })
-    {
-        return false;
-    }
-    let stem = n.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
-    !matches!(
-        stem.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "CONIN$"
-            | "CONOUT$"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "COM¹" | "COM²" | "COM³"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-            | "LPT¹" | "LPT²" | "LPT³"
-    )
-}
-pub(super) fn valid_relative_path(path: &str) -> bool {
-    if path.is_empty() || path.len() > 512 || path.starts_with('/') || path.ends_with('/') || path.contains('\\') {
-        return false;
-    }
-    let parts: Vec<&str> = path.split('/').collect();
-    parts.len() <= 16 && parts.iter().all(|part| valid_name(part))
-}
-pub(super) fn validate_relative_paths<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<()> {
-    let mut full = std::collections::HashSet::new();
-    let mut prefixes = std::collections::HashMap::<String, String>::new();
-    for name in names {
-        if !valid_relative_path(name) {
-            return Err("invalid relative file path".into());
-        }
-        let folded = name.to_lowercase();
-        if !full.insert(folded) {
-            return Err("duplicate file path".into());
-        }
-        let mut original_prefix = String::new();
-        let mut folded_prefix = String::new();
-        for (index, component) in name.split('/').enumerate() {
-            if index > 0 {
-                original_prefix.push('/');
-                folded_prefix.push('/');
-            }
-            original_prefix.push_str(component);
-            folded_prefix.push_str(&component.to_lowercase());
-            if let Some(existing) = prefixes.get(&folded_prefix) {
-                if existing != &original_prefix {
-                    return Err("case-insensitive folder path collision".into());
-                }
-            } else {
-                prefixes.insert(folded_prefix.clone(), original_prefix.clone());
-            }
-        }
-    }
-    for path in &full {
-        let parts: Vec<&str> = path.split('/').collect();
-        let mut prefix = String::new();
-        for component in parts.iter().take(parts.len().saturating_sub(1)) {
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(component);
-            if full.contains(&prefix) {
-                return Err("a file conflicts with a folder path".into());
-            }
-        }
-    }
-    Ok(())
-}
-async fn frame_write<W: AsyncWrite + Unpin>(w: &mut W, v: &Value) -> Result<()> {
-    let b = serde_json::to_vec(v)?;
-    if b.len() > 32768 {
-        return Err("manifest too large".into());
-    }
-    w.write_u32(b.len() as u32).await?;
-    w.write_all(&b).await?;
-    w.flush().await?;
-    Ok(())
-}
-async fn frame_read<R: AsyncRead + Unpin>(r: &mut R) -> Result<Value> {
-    let n = r.read_u32().await? as usize;
-    if n == 0 || n > 32768 {
-        return Err("invalid manifest size".into());
-    }
-    let mut b = vec![0; n];
-    r.read_exact(&mut b).await?;
-    Ok(serde_json::from_slice(&b)?)
-}
-fn entries(v: &Value) -> Result<Vec<(String, u64, [u8; 32])>> {
-    let a = v.as_array().ok_or("invalid manifest")?;
-    if a.is_empty() || a.len() > MAX_FILES {
-        return Err("invalid file count".into());
-    }
-    let names = a
-        .iter()
-        .map(|item| item["name"].as_str().ok_or("missing name"))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    validate_relative_paths(names.iter().copied())?;
-    let mut total = 0u64;
-    let mut out = Vec::new();
-    for item in a {
-        let name = item["name"].as_str().ok_or("missing name")?;
-        let size = item["size"].as_u64().ok_or("invalid size")?;
-        let hash = blake3::Hash::from_hex(item["hash"].as_str().ok_or("missing hash")?)?;
-        if size > MAX_FILE {
-            return Err("invalid file size".into());
-        }
-        total = total.checked_add(size).ok_or("size overflow")?;
-        if total > MAX_TOTAL {
-            return Err("batch exceeds the 64 GiB transfer safety ceiling".into());
-        }
-        out.push((name.to_owned(), size, *hash.as_bytes()));
-    }
-    Ok(out)
 }
 // Reject links and all Windows reparse-point directories, not just symbolic links.
 // This is a path check, not an OS-level race-free directory handle guarantee.
@@ -438,7 +306,7 @@ fn document_source(file: &Value) -> Result<std::fs::File> {
     source.seek(SeekFrom::Start(0))?;
     Ok(source)
 }
-pub(super) fn source_metadata(file: &Value) -> Result<std::fs::Metadata> {
+pub(super) fn source_metadata(_root: &Path, file: &Value) -> Result<std::fs::Metadata> {
     let path = file["path"].as_str().ok_or("missing source path")?;
     if file.get("document_fd").is_some() {
         #[cfg(target_os = "android")]
@@ -446,9 +314,13 @@ pub(super) fn source_metadata(file: &Value) -> Result<std::fs::Metadata> {
         #[cfg(not(target_os = "android"))]
         return Err("Document descriptors are Android-only".into());
     }
+    #[cfg(target_os="android")]
+    if Path::new(path)==_root.join("checkpoint-source-v1").join("source.bin"){
+        return Ok(checkpoint::source(_root,Path::new(path))?.metadata()?);
+    }
     Ok(std::fs::symlink_metadata(path)?)
 }
-async fn open_transfer_source(file: &Value) -> Result<tokio::fs::File> {
+async fn open_transfer_source(_root: &Path, file: &Value) -> Result<tokio::fs::File> {
     if file.get("document_fd").is_some() {
         #[cfg(target_os = "android")]
         return Ok(tokio::fs::File::from_std(document_source(file)?));
@@ -456,6 +328,11 @@ async fn open_transfer_source(file: &Value) -> Result<tokio::fs::File> {
         return Err("Document descriptors are Android-only".into());
     }
     let path = file["path"].as_str().ok_or("missing source path")?;
+    #[cfg(target_os="android")]
+    if Path::new(path)==_root.join("checkpoint-source-v1").join("source.bin"){
+        // Each recipient has an independent open file description and offset.
+        return Ok(tokio::fs::File::from_std(checkpoint::source(_root,Path::new(path))?));
+    }
     Ok(tokio::fs::File::open(path).await?)
 }
 pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
@@ -463,7 +340,7 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     root: &Path,
     req: &Value,
 ) -> Result<Value> {
-    super::progress::phase(2);
+    super::progress::phase(Phase::Preparing);
     let send = req["op"] == "send";
     s.write_all(if send { b"SNS1" } else { b"SNR1" }).await?;
     s.flush().await?;
@@ -474,35 +351,34 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     }
     if send {
         let files = req["files"].as_array().ok_or("select files first")?;
-        if files.is_empty() || files.len() > MAX_FILES {
-            return Err("select 1–32 files".into());
-        }
+        validate_count(files.len())?;
+        let names = files.iter().map(|file| file["name"].as_str().ok_or("missing name"))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        validate_relative_paths(names.iter().copied())?;
         let mut paths = Vec::new();
         let mut manifest = Vec::new();
         let mut total = 0u64;
         for f in files {
             let n = f["name"].as_str().ok_or("missing name")?;
-            let m = source_metadata(f)?;
+            let m = source_metadata(root,f)?;
             if !m.is_file() || !valid_relative_path(n) || m.len() > MAX_FILE {
                 return Err("invalid source file or transfer safety ceiling".into());
             }
-            total = total.checked_add(m.len()).ok_or("size overflow")?;
-            if total > MAX_TOTAL {
-                return Err("batch exceeds the 64 GiB transfer safety ceiling".into());
-            }
-            let h = disk::hash_open_file(open_transfer_source(f).await?, m.len()).await?;
-            manifest.push(json!({"name":n,"size":m.len(),"hash":hex(&h)}));
+            total = add_size(total, m.len())?;
+            let h = disk::hash_open_file(open_transfer_source(root,f).await?, m.len()).await?;
+            manifest.push(ManifestEntry { name: n.to_owned(), size: m.len(), hash: h });
             paths.push(f);
         }
-        let v = Value::Array(manifest);
-        let e = entries(&v)?;
-        frame_write(s, &v).await?;
+        let manifest = Manifest::new(manifest)?;
+        let e = manifest.files();
+        frame_write(s, &manifest).await?;
         if s.read_u8().await.map_err(|e| format!("Receiver manifest acceptance missing: {e}"))? != 1 {
             return Err("receiver did not accept".into());
         }
-        for (index, (p, (_, size, h))) in paths.iter().zip(e.iter()).enumerate() {
-            disk::send_open_file(s, open_transfer_source(p).await?, *size, *h, super::progress::advance).await?;
-            super::progress::phase(4);
+        for (index, (p, entry)) in paths.iter().zip(e.iter()).enumerate() {
+            let (size, h) = (&entry.size, &entry.hash);
+            disk::send_open_file(s, open_transfer_source(root,p).await?, *size, *h, super::progress::advance).await?;
+            super::progress::phase(Phase::Finalizing);
             let mut ack = [0; 32];
             s.read_exact(&mut ack).await.map_err(|e| format!("File {} verification acknowledgement missing: {e}",index+1))?;
             verify(*h, ack).map_err(|e| format!("File {} verification acknowledgement invalid: {e}",index+1))?;
@@ -510,29 +386,29 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         Ok(json!({"count":e.len(),"bytes":total,"message":"Files sent and verified"}))
     } else {
         let manifest = frame_read(s).await?;
-        let e = entries(&manifest)?;
+        let e = manifest.files();
         if let Some(count) = req["approved_count"].as_u64()
             && count != e.len() as u64
         {
             return Err("Approved file count changed".into());
         }
         if let Some(bytes) = req["approved_bytes"].as_u64()
-            && bytes != e.iter().map(|x| x.1).sum::<u64>()
+            && bytes != manifest.total()
         {
             return Err("Approved file size changed".into());
         }
         // A local Android callback is installed only for the approved receive.
         // Single flat files can bypass private staging while retaining full readback.
         #[cfg(target_os="android")]
-        if e.len()==1 && req["approved_count"]==1 && req["approved_bytes"].as_u64()==Some(e[0].1) {
-            let (name,size,hash)=&e[0];
+        if e.len()==1 && req["approved_count"]==1 && req["approved_bytes"].as_u64()==Some(e[0].size) {
+            let (name,size,hash)=(&e[0].name,&e[0].size,&e[0].hash);
             if !name.contains('/') && !name.starts_with('.')
                 && let Some(file)=super::android_destination::prepare(name,*size,*hash)?{
                 s.write_u8(1).await?;
                 s.flush().await?;
                 disk::receive_open_verified(s,file,*size,*hash,super::progress::advance,|event|{
                     match event{
-                        disk::ReceivePhase::Syncing=>super::progress::phase(4),
+                        disk::ReceivePhase::Syncing=>super::progress::phase(Phase::Finalizing),
                         disk::ReceivePhase::Verifying(total)=>super::progress::verify_start(total),
                         disk::ReceivePhase::VerifiedBytes(bytes)=>super::progress::verify_advance(bytes),
                     }
@@ -540,7 +416,7 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
                 // Seal the cancellation boundary before publishing. Never report
                 // a cancellation after the verified destination became visible.
                 super::progress::seal()?;
-                super::progress::phase(4);
+                super::progress::phase(Phase::Finalizing);
                 let row=super::android_destination::complete()?;
                 s.write_all(hash).await.map_err(|e|format!("Verified file acknowledgement write failed: {e}"))?;
                 s.flush().await?;
@@ -565,7 +441,7 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         #[cfg(not(target_os = "android"))]
         let _inbox_pins=safe_inbox(&inbox).await?;
         #[cfg(windows)]
-        check_capacity(available_bytes(&inbox)?,e.iter().map(|x|x.1).sum())?;
+        check_capacity(available_bytes(&inbox)?,manifest.total())?;
         #[cfg(target_os = "android")]
         {
             // Android supplies an app-private root. System-managed ancestors
@@ -592,19 +468,21 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         s.flush().await?;
         let mut names = Vec::new();
         let mut total = 0;
-        for (index,(n, size, h)) in e.into_iter().enumerate() {
+        for (index, entry) in manifest.into_files().into_iter().enumerate() {
+            let ManifestEntry { name: n, size, hash: h } = entry;
             let (dest,_parent_pins) = receive_destination(&batch, &n).await?;
             let parent = dest.parent().ok_or("invalid receive destination")?;
             let stage = parent.join(format!(".{}.partial", nonce()?));
             let owned=super::owned_stage::OwnedStage::create(&stage)?;
             disk::receive_open_verified(s, owned.stream()?, size, h, super::progress::advance, |event| {
                 match event {
-                    disk::ReceivePhase::Syncing => super::progress::phase(4),
+                    disk::ReceivePhase::Syncing => super::progress::phase(Phase::Finalizing),
                     disk::ReceivePhase::Verifying(total) => super::progress::verify_start(total),
                     disk::ReceivePhase::VerifiedBytes(bytes) => super::progress::verify_advance(bytes),
                 }
             }).await?;
-            super::progress::phase(4);
+            super::progress::phase(Phase::Finalizing);
+            super::progress::before_publication()?;
             owned.publish(&dest)?;
             s.write_all(&h).await.map_err(|e| format!("File {} verification acknowledgement write failed: {e}",index+1))?;
             s.flush().await.map_err(|e| format!("File {} verification acknowledgement flush failed: {e}",index+1))?;
@@ -641,7 +519,7 @@ fn addr(req: &Value) -> Result<SocketAddr> {
     }
     Ok(a)
 }
-pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
+pub(crate) async fn execute(root: &Path, req: &Value) -> Result<Value> {
     if !root.is_absolute() || !root.is_dir() {
         return Err("invalid application directory".into());
     }
@@ -720,7 +598,7 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
             let id = fingerprint(&c);
             let public = card(&c);
             let root = root.to_owned();
-            let port = match req.get("port") { None => 45843, Some(v) => v.as_u64().and_then(|n| u16::try_from(n).ok()).filter(|&n| n >= 1024).ok_or("Invalid control port")? };
+            let port = match req.get("port") { None => crate::config::DEFAULT_CONTROL_PORT, Some(v) => v.as_u64().and_then(|n| u16::try_from(n).ok()).filter(|&n| n >= 1024).ok_or("Invalid control port")? };
             tokio::task::spawn_blocking(move || super::presence::start(&root, &id, &public, &name, port))
                 .await??;
             Ok(json!({"message":"Visible on local network"}))
@@ -764,10 +642,28 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
             }
             Ok(json!({"message":"Device forgotten"}))
         }
+        #[cfg(any(windows,target_os="android"))]
+        "checkpoint_plan" => checkpoint::plan(root,req).await,
+        #[cfg(windows)]
+        "folder_plan" => folder::plan(req).await,
+        #[cfg(windows)]
+        "folder_send" | "folder_receive" => folder::run(root,req).await,
+        #[cfg(not(windows))]
+        "folder_plan" | "folder_send" | "folder_receive" => Err("Folder transfers are currently Windows-only".into()),
+        #[cfg(not(any(windows,target_os="android")))]
+        "checkpoint_plan" => Err("Checkpoint transfers are currently Windows and Android send-only".into()),
+        #[cfg(any(windows,target_os="android"))]
+        "checkpoint_send" | "checkpoint_receive" | "checkpoint_resume_receive" => checkpoint::run(root,req).await,
+        #[cfg(any(windows,target_os="android"))]
+        "checkpoint_status" => checkpoint::status(root,req).await,
+        #[cfg(not(any(windows,target_os="android")))]
+        "checkpoint_send" => Err("Checkpoint sending is unavailable on this platform".into()),
+        #[cfg(not(any(windows,target_os="android")))]
+        "checkpoint_receive" | "checkpoint_resume_receive" | "checkpoint_status" => Err("Checkpoint receiving unavailable on this platform".into()),
         "send" | "receive" => {
             let a = addr(req)?;
             let (c, s, expected) = tls(root)?;
-            tokio::time::timeout(Duration::from_secs(180), async {
+            tokio::time::timeout(crate::config::EngineConfig::load()?.legacy_timeout, async {
                 if req["listen"] == true {
                     let l = TcpListener::bind(a).await?;
                     // Publish only during explicitly authorized listening, on the bound private address.
@@ -822,9 +718,10 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
 // This read-only mailbox snapshot must not acquire the serialized transfer
 // request guard or build a Tokio runtime. Never create an identity here.
 pub(super) fn fast_inbox(root:&Path,raw:&str)->Option<String>{
-    if raw.len()>32768{return None;}
-    let v:Value=serde_json::from_str(raw).ok()?;
-    if !matches!(v["op"].as_str(),Some("offer_inbox"|"nearby"|"offer_list"|"device_probe")){return None;}
+    let request=crate::application::commands::Request::parse(raw).ok()?;
+    if let Some(result)=request.local_control(root){return Some(crate::application::service::envelope(result));}
+    if !request.read_only(){return None;}
+    let v=request.value();
     // One bounded operation of each read-only type may run concurrently.
     // A legacy offer scan or an unreachable peer must not hold up device discovery.
     // The transfer/mutation lock remains exclusive. Never create identities here.
@@ -832,6 +729,8 @@ pub(super) fn fast_inbox(root:&Path,raw:&str)->Option<String>{
     static LEGACY_OFFERS:std::sync::Mutex<()>=std::sync::Mutex::new(());
     static PROBE:std::sync::Mutex<()>=std::sync::Mutex::new(());
     let result=(||->Result<Value>{
+        if !root.is_absolute() || !root.is_dir(){return Err("invalid application directory".into());}
+        let config=crate::config::EngineConfig::load()?;
         let cert=CertificateDer::from(std::fs::read(root.join("identity").join("cert"))?);
         let own=fingerprint(&cert);
         if v["op"]=="offer_inbox"{return Ok(json!({"offers":super::control::incoming(&own)?,"qr_peer":super::control::qr_receive_peer(&own)}));}
@@ -845,40 +744,13 @@ pub(super) fn fast_inbox(root:&Path,raw:&str)->Option<String>{
         if v["op"]=="nearby"{return Ok(json!({"devices":super::presence::browse(&own)?}));}
         // The identity was already loaded above; this call cannot initialize an identity.
         if !root.join("identity").join("key").is_file(){return Err("Identity unavailable".into());}
-        let rt=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-        rt.block_on(execute(root,&v))
+        let rt=tokio::runtime::Builder::new_multi_thread().worker_threads(config.workers).enable_all().build()?;
+        rt.block_on(execute(root,v))
     })();
     Some(match result{Ok(v)=>json!({"ok":true,"data":v}).to_string(),Err(e)=>json!({"ok":false,"error":e.to_string()}).to_string()})
 }
 pub(super) fn request(root: &Path, raw: &str) -> String {
-    let result = (|| -> Result<Value> {
-        if raw.len() > 32768 {
-            return Err("request too large".into());
-        }
-        let req: Value = serde_json::from_str(raw)?;
-        let runtime=tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2).enable_all().build()?;
-        runtime.block_on(async{
-            if matches!(req["op"].as_str(),Some("offer_send"|"offer_accept"|"send"|"receive")){
-                let _guard=super::progress::CancelGuard::acquire()?;
-                let result=tokio::select!{
-                    biased;
-                    result=execute(root,&req)=>result,
-                    reason=super::progress::cancelled()=>Err(reason.into()),
-                };
-                if result.is_err()&&req["op"]=="offer_send"&&req["direct"]==true
-                    && let (Some(card),Some(addr),Some(session))=(req["card"].as_str(),req["address"].as_str(),req["session"].as_str())
-                    && let Ok(cert)=super::offer::cert(card) {
-                    let _=tokio::time::timeout(Duration::from_millis(800),super::control::call(root,cert,addr,&json!({"op":"withdraw","session":session}))).await;
-                }
-                result
-            }else{execute(root,&req).await}
-        })
-    })();
-    match result {
-        Ok(v) => json!({"ok":true,"data":v}).to_string(),
-        Err(e) => json!({"ok":false,"error":e.to_string()}).to_string(),
-    }
+    crate::application::service::request(root,raw)
 }
 #[cfg(test)]
 mod tests {
