@@ -6,59 +6,71 @@
 </p>
 
 <p align="center"><strong>Big files. Short distances.</strong></p>
-<p align="center">Send files directly between Windows PCs and Android phones. No cloud account required.</p>
+<p align="center">Free, open-source file sharing between Windows and Android. No cloud account required.</p>
 
 <p align="center">
-  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Setup-0.4.2.exe">
-    <img src="https://img.shields.io/badge/Download_for_PC-Windows_installer-238636?style=for-the-badge&logo=windows&logoColor=white" alt="Download SendNear for Windows PC">
-  </a>
-  &nbsp;
-  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Android.apk">
-    <img src="https://img.shields.io/badge/Download_for_phone-Android_APK-30363d?style=for-the-badge&logo=android&logoColor=white" alt="Download SendNear for Android phone">
-  </a>
+  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Setup-0.4.2.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/windows.svg"><img src="docs/visuals/buttons/windows-light.svg" alt="Download Windows installer" width="224" height="48"></picture></a>
+  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Android.apk"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/android-new.svg"><img src="docs/visuals/buttons/android-new-light.svg" alt="Download APK for newer Android phones" width="224" height="48"></picture></a>
+  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Android.apk"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/android-old.svg"><img src="docs/visuals/buttons/android-old-light.svg" alt="Download APK for older 64-bit Android phones" width="224" height="48"></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/777world/SendNear/releases/tag/v0.4.2"><img src="https://img.shields.io/badge/release-v0.4.2-64748b" alt="Release v0.4.2"></a>
-  <a href="https://github.com/777world/SendNear/actions/workflows/ci.yml"><img src="https://github.com/777world/SendNear/actions/workflows/ci.yml/badge.svg?branch=main" alt="Source checks"></a>
-</p>
-
-<p align="center"><sub>Windows x64 | Android ARM64 and x86-64</sub></p>
-<p align="center">
-  <a href="https://github.com/777world/SendNear/releases/tag/v0.4.2">Release notes</a>
-  | <a href="https://github.com/777world/SendNear/releases/tag/v0.4.2">SHA-256 checksums</a>
-  | <a href="docs/BUILD.md">Build instructions</a>
-  | <a href="docs/VERIFICATION.md">Verification</a>
-  | <a href="SECURITY.md">Security</a>
+  <a href="https://github.com/777world/SendNear/releases/tag/v0.4.2">Release v0.4.2</a> &middot;
+  <a href="https://github.com/777world/SendNear/releases/tag/v0.4.2">Checksums</a> &middot;
+  <a href="SECURITY.md">Security</a> &middot;
+  <a href="https://www.paypal.com/paypalme/aceevisuals">Support development</a>
 </p>
 
 ---
 
-**Official release: Windows 0.4.2 and Android 0.11.1.** The Windows installer is not Authenticode-signed and may display a Windows publisher warning. The Android APK is signed with the dedicated SendNear release key. New Android recovery and concurrent sending still need physical-device acceptance testing.
+## Download
 
-The public Android application uses a separate application ID (`com.sendnear.app`). It installs separately from internal builds; existing app preferences and trusted-device records do not migrate automatically.
+| Platform | Version | Requirements |
+| --- | --- | --- |
+| Windows | 0.4.2 | x64 |
+| Android — newer phones | 0.11.1 | Android 10 or later, 64-bit |
+| Android — older phones | 0.11.1 | Android 8 or 9, 64-bit |
+
+Both Android buttons download the same officially signed APK (ARM64 and x86-64). Android 7 and earlier and 32-bit devices are not supported. Older-device compatibility is based on the build configuration, not completed physical-device testing.
+
+The Windows installer is unsigned; Windows may display a publisher or SmartScreen warning. The Android APK uses the existing SendNear release certificate.
 
 ## What SendNear does
 
-SendNear is a local file-transfer application for Windows and Android, powered by a shared Rust engine. Files travel directly between nearby devices without a required cloud service.
+- Direct local-network transfers with nearby discovery, QR authorization and manual connection options.
+- File, folder, media, text and link sharing, with native transfer history and received-file actions.
+- TLS 1.3, certificate-bound device trust, explicit approval and mandatory file verification.
+- Persistent transfer records, bounded scheduling, cancellation and recoverable transfers.
+- Native Windows and Android interfaces with the original SendNear charcoal theme.
 
-- Native Windows and Android interfaces with light and dark appearance.
-- Nearby discovery and QR-based device authorization.
-- File and folder selection, transfer history and native sharing integration.
-- Authenticated TLS 1.3, certificate-bound consent and BLAKE3 verification.
-- Bounded streaming, safe destination validation and no-overwrite publication.
-- Live transfer phases, cancellation and independent file verification.
+## What's new · December 10, 2026
+
+- **Transfer engine:** typed application boundary, persistent lifecycle and queue records, independent cancellation, bounded concurrency and verified checkpoints.
+- **Windows:** redesigned Transfer Center, simultaneous send/receive, two-recipient sending, pause/resume, folder recovery and per-file retry. Updated installer and uninstaller with verified cleanup.
+- **Android:** refined Send and Receive screens, received-file forwarding, centered clickable branding, About and privacy details, and branded notifications. Single-file checkpoint receiving and two-recipient sending are implemented.
+- **Branding:** approved monochrome vector artwork, matching launcher and executable icons, and centralized dark palette with integrity checks.
+- **Release:** Windows 0.4.2 and signed Android 0.11.1 published together, replacing the previous preview.
 
 ## Verification
 
-The internal candidate passed 39 native regression tests, strict Rust static analysis, and 1 GiB and 2 GiB physical-device transfers in both directions with independent SHA-256 verification. These results do not constitute production certification. See the [verification record](docs/VERIFICATION.md) for scope and limitations.
+Source checks, native regression tests, Windows installer lifecycle and controlled transfer recovery tests passed. Earlier Android QA builds were tested on physical hardware, including encrypted transfers and notifications. The new Android recovery and concurrent sending paths still require physical-device acceptance testing. Automatic network rediscovery, broader Windows display scaling and separate-device interoperability remain incomplete.
 
-## Downloads
+See the [verification record](docs/VERIFICATION.md) for test scope and evidence. The official release is not a claim of completed production certification.
 
-The buttons above point to the current official release assets. Visit [GitHub Releases](https://github.com/777world/SendNear/releases) for release notes and SHA-256 checksums.
+## Development
+
+SendNear uses a shared Rust transfer engine, a native WinUI Windows client and a native Java Android client.
+
+[Architecture](docs/ARCHITECTURE.md) · [Build instructions](docs/BUILD.md) · [Product acceptance](PRODUCT_ACCEPTANCE.md) · [Security](SECURITY.md)
 
 ## Support
 
-Optional contributions help support SendNear development. Donations are not required to transfer files.
+Contributions are optional. All local transfer features remain available without payment.
 
-[Support via PayPal](https://www.paypal.com/paypalme/aceevisuals)
+<p align="center">
+  <a href="https://www.paypal.com/paypalme/aceevisuals"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/support.svg"><img src="docs/visuals/buttons/support-light.svg" alt="Support SendNear" width="224" height="48"></picture></a>
+</p>
+
+[GPL-3.0-only](LICENSE) &middot; [Third-party notices](NOTICE) &middot; [Trademark policy](TRADEMARKS.md)
+
+Copyright © 2026 Acevisuals Dev Co.
