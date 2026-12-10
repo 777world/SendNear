@@ -178,7 +178,7 @@ preserved. Owner-supplied ZIP SHA-256
 5c536eb625aeece254f02594e82f92959b18f61eabf0b81563e24cb8bdbfbf70.
 The supplied dry-run/apply/verify helper reported 31 verified assets and
 zero differences after application. Original backup reported
-C:/Users/AV/Desktop/SendNear-brand-backup-20261210T190003415688Z;
+a local desktop branding backup;
 that external folder was not visible in this follow-up's Desktop listing.
 The additional selective source backup is
 tooling/brand-source-backup-20261210T191339727936Z.

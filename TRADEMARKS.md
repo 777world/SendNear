@@ -2,10 +2,20 @@
 
 Copyright © 2026 Acevisuals Dev Co.
 
-The SendNear name, logo and distinctive brand marks identify the official project. No trademark license is granted by the software license (GPLv3 section 7(e)). No claim of trademark registration is made.
+The SendNear name, logos, icons, wordmarks, lockups and distinctive source-identifying presentation identify the official project. No trademark license is granted under the software license (GPLv3 section 7(e)). No trademark registration is claimed.
 
-You may accurately refer to SendNear, link to the official project, and describe compatibility or the origin of a fork without implying endorsement. Modified distributions must not be presented as official SendNear releases or use the marks in a misleading manner. Use distinct branding when necessary to avoid confusion. Any separate permission to use the marks as branding must come from the rights holder.
+## Official brand identity
 
-This policy concerns trademark use, not the exercise of rights granted under GPLv3. It does not restrict lawful use, modification, redistribution or commercial use of GPL-covered code, nor does it limit applicable fair use or other statutory rights. Third-party marks remain the property of their respective owners.
+This policy applies to the marks and identifying presentation used in the application, launcher, notifications, installer, uninstaller, website, repository, screenshots, promotional materials and release artwork. It concerns confusion about origin or endorsement, not ownership of general UI concepts or functional layouts.
+
+You may truthfully refer to SendNear, link to the official project, review the software, describe compatibility and identify the origin of a fork without implying endorsement.
+
+Modified builds must not be misrepresented as official SendNear releases. Use a distinct name, logo and presentation where necessary to avoid confusion. Separate permission is required for use of the marks as branding where trademark law requires it.
+
+## Software freedom
+
+GPL-covered code, including UI code and theme implementation, may be used, modified and redistributed under its license, including commercially. This policy imposes no extra restrictions on those rights, and does not limit fair use, statutory exceptions or previously granted rights. Third-party marks remain the property of their respective owners.
+
+See [branding and artwork](LICENSE-BRANDING.md) for the scope of the separate artwork notice.
 
 Official project: https://github.com/777world/SendNear

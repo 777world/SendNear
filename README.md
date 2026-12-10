@@ -65,12 +65,12 @@ SendNear uses a shared Rust transfer engine, a native WinUI Windows client and a
 
 ## Support
 
-Contributions are optional. All local transfer features remain available without payment.
+SendNear is free and open source. Contributions, bug reports and optional donations are welcome. Donations do not unlock features.
 
 <p align="center">
   <a href="https://www.paypal.com/paypalme/aceevisuals"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/support.svg"><img src="docs/visuals/buttons/support-light.svg" alt="Support SendNear" width="224" height="48"></picture></a>
 </p>
 
-[GPL-3.0-only](LICENSE) &middot; [Third-party notices](NOTICE) &middot; [Trademark policy](TRADEMARKS.md)
+[GPL-3.0-only](LICENSE) &middot; [Branding and artwork](LICENSE-BRANDING.md) &middot; [Third-party notices](NOTICE) &middot; [Trademark policy](TRADEMARKS.md)
 
 Copyright © 2026 Acevisuals Dev Co.
