@@ -41,3 +41,14 @@ apps/windows-preview/Assets/Fonts/
 !.env.example
 .DS_Store
 Thumbs.db
+
+# Local credentials and generated diagnostics
+*.idsig
+*.pdb
+*.kdbx
+*.user
+*.suo
+*.bak
+*.tmp
+.vs/
+.local-test-results/
