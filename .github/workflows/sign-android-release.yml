@@ -1,4 +1,4 @@
-name: Sign Android preview
+name: Sign Android release
 on:
   workflow_dispatch:
     inputs:
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: sign-android-preview-rc2
+  group: sign-android-release-042
   cancel-in-progress: false
 jobs:
   sign:
@@ -20,7 +20,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: v0.4.1-rc.2
+      TAG: v0.4.2
       EXPECTED_SHA: ${{ inputs.unsigned_sha256 }}
       EXPECTED_SIGNER: ${{ vars.SENDNEAR_RELEASE_SIGNER_SHA256 }}
       KEY_ALIAS: ${{ vars.SENDNEAR_RELEASE_KEY_ALIAS }}
@@ -32,7 +32,7 @@ jobs:
           [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{64}$ ]]
           [[ "$EXPECTED_SIGNER" =~ ^[a-f0-9]{64}$ ]]
           [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]
-          [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          [[ "$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)" == "$GITHUB_SHA" ]]
           cd "$RUNNER_TEMP"
           gh release download "$TAG" --pattern 'SendNear-unsigned-candidate.apk'
           printf '%s  %s\n' "$EXPECTED_SHA" SendNear-unsigned-candidate.apk | sha256sum -c -
@@ -44,7 +44,7 @@ jobs:
           "$bt/apksigner" verify --print-certs SendNear-0.11.0-Android.apk > previous-cert.txt
           grep -Fx "Signer #1 certificate SHA-256 digest: $EXPECTED_SIGNER" previous-cert.txt
           "$bt/aapt2" dump badging SendNear-unsigned-candidate.apk > manifest.txt
-          grep -F "package: name='com.sendnear.app' versionCode='13' versionName='0.11.0-rc.2'" manifest.txt
+          grep -F "package: name='com.sendnear.app' versionCode='13' versionName='0.11.1'" manifest.txt
           grep -Fx "targetSdkVersion:'33'" manifest.txt
           ! grep -q 'application-debuggable' manifest.txt
           "$bt/zipalign" -c -P 16 4 SendNear-unsigned-candidate.apk

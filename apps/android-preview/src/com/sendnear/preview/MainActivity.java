@@ -1480,7 +1480,7 @@ public final class MainActivity extends Activity {
         LinearLayout content=stack();content.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
         ImageView logo=brandLogo();logo.setContentDescription("SendNear");
         content.addView(logo,new LinearLayout.LayoutParams(dp(212),dp(46)));
-        TextView version=text("Preview · "+appVersion(),12,muted,false);version.setGravity(17);add(content,version,8);
+        TextView version=text("Version "+appVersion(),12,muted,false);version.setGravity(17);add(content,version,8);
         TextView headline=text("Big files. Short distances.",20,fg,true);headline.setTypeface(displayFont,Typeface.BOLD);headline.setGravity(17);add(content,headline,16);
         TextView intro=text("Share files directly between Windows PCs and Android phones. Fast, private by design, and built for everyday use.",14,muted,false);intro.setGravity(17);add(content,intro,8);
         LinearLayout features=new LinearLayout(this);features.setGravity(17);

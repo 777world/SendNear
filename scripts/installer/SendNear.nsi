@@ -5,7 +5,7 @@ Unicode true
 !include "x64.nsh"
 !addplugindir /x86-unicode "${STYLEDIR}"
 
-!define VERSION "0.4.1"
+!define VERSION "0.4.2"
 !define BG "1B1A17"
 !define FG "F3F0E9"
 !define MUTED "A49D91"
@@ -54,10 +54,10 @@ ShowInstDetails nevershow
 ShowUninstDetails nevershow
 InstallColors "${FG}" "${BG}"
 InstProgressFlags smooth colored
-VIProductVersion "0.4.1.0"
+VIProductVersion "0.4.2.0"
 VIAddVersionKey "ProductName" "SendNear"
-VIAddVersionKey "ProductVersion" "0.4.1"
-VIAddVersionKey "FileVersion" "0.4.1.0"
+VIAddVersionKey "ProductVersion" "0.4.2"
+VIAddVersionKey "FileVersion" "0.4.2.0"
 VIAddVersionKey "FileDescription" "SendNear setup"
 VIAddVersionKey "CompanyName" "SendNear"
 VIAddVersionKey "LegalCopyright" "Copyright 2026 SendNear"
@@ -197,7 +197,7 @@ Function Intro
   ${EndIf}
   !insertmacro Head "SendNear"
   !insertmacro Label 12u 40u 92% 16u "Share files with nearby devices." "${MUTED}"
-  !insertmacro Label 12u 62u 92% 16u "Windows x64  /  0.4.1" "${MUTED}"
+  !insertmacro Label 12u 62u 92% 16u "Windows x64  /  0.4.2" "${MUTED}"
   SendNearStyle::Apply /NOUNLOAD
   nsDialogs::Show
   ${NSD_FreeIcon} $IconHandle
@@ -257,7 +257,7 @@ Section "SendNear"
   IfErrors failed
   FileOpen $MarkerHandle "$INSTDIR\${MARKER}" w
   IfErrors failed
-  FileWrite $MarkerHandle "SendNear 0.4.1$\r$\n"
+  FileWrite $MarkerHandle "SendNear 0.4.2$\r$\n"
   FileClose $MarkerHandle
   IfErrors failed
   SetDetailsPrint none
