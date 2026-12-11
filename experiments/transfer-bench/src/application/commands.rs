@@ -171,6 +171,7 @@ enum Command {
     ParallelExchange {
         requests: Vec<String>,
     },
+    TransferFileList { id: String, offset: usize, limit: usize },
     TransferActiveList {},
     TransferActive {},
     TransferPause {
@@ -246,6 +247,7 @@ enum Command {
         quick: Option<bool>,
         qr_auto: Option<bool>,
         receive_dir: Option<String>,
+        receive_durability: Option<String>,
     },
     OfferDecline {
         offer: Offer,
@@ -386,7 +388,7 @@ impl Request {
 
             Command::BatchCreate { direction, files } => {
                 matches!(direction.as_str(), "send" | "receive")
-                    && (1..=16).contains(&files.len())
+                    && (1..=manifest::MAX_FILES).contains(&files.len())
                     && files.iter().all(|f| {
                         TransferId::parse(&f.recovery_id).is_some()
                             && manifest::valid_relative_path(&f.name)
@@ -484,6 +486,7 @@ impl Request {
             Command::ParallelSend { requests } | Command::ParallelExchange { requests } => {
                 requests.len() == 2 && requests.iter().all(|s| bounded(s, MAX_REQUEST_BYTES))
             }
+            Command::TransferFileList { id, offset, limit } => TransferId::parse(id).is_some() && *offset < manifest::MAX_FILES && (1..=32).contains(limit),
             Command::TransferActiveList {}
             | Command::QueueList {}
             | Command::QueueRecover {}
@@ -549,8 +552,9 @@ impl Request {
                 quick,
                 qr_auto,
                 receive_dir: p,
+                receive_durability,
             } => {
-                let _ = (quick, qr_auto);
+                let _ = (quick, qr_auto, receive_durability);
                 offer(o) && receive_dir(p)
             }
             Command::OfferDecline { offer: o } => offer(o),
@@ -679,6 +683,10 @@ impl Request {
                 let nested = Request::parse(request_json)?;
                 crate::infrastructure::queue_store::enqueue(root, &nested.queue_intent()?)
             })()),
+            Command::TransferFileList { id, offset, limit } => Some((|| {
+                let id = TransferId::parse(id).ok_or("Invalid transfer id")?;
+                crate::progress::file_list(root, &id, *offset, *limit)
+            })()),
             Command::TransferActiveList {} => Some(crate::progress::active_list(root)),
             Command::TransferActive {} => Some(crate::progress::active_snapshot(root)),
             Command::TransferPause { id } => Some((|| {
@@ -761,6 +769,8 @@ mod tests {
             r#"{"op":"send","address":"127.0.0.1:45842","files":[["x","x",null]]}"#,
             r#"{"op":"send","address":"127.0.0.1:45842","files":[{"name":"x","path":"x","document_fd":null}]}"#,
             r#"{"op":"offer_accept","offer":{}}"#,
+            r#"{"op":"receive","address":"127.0.0.1:45842","receive_durability":"fast_transfer"}"#,
+            r#"{"op":"send","address":"127.0.0.1:45842","files":[],"receive_durability":"fast_transfer"}"#,
         ] {
             assert!(Request::parse(raw).is_err(), "{raw}");
         }

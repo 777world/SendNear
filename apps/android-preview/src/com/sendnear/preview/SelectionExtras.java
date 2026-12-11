@@ -39,7 +39,7 @@ final class SelectionExtras {
   void copy(InputStream in,OutputStream out)throws IOException{if(in==null)throw new IOException("Cannot read selection");byte[] b=new byte[262144];int n;while((n=in.read(b))!=-1){left-=n;if(left<0)throw new IOException("Selection exceeds storage or transfer limit");out.write(b,0,n);}}
  }
  static ArrayList<JSONObject> stageApps(Context c,List<App> list,int existing,long total)throws Exception{
-  if(list.isEmpty()||existing+list.size()>32)throw new IOException("Select up to 32 files per batch");
+  if(list.isEmpty()||existing+list.size()>128)throw new IOException("Select up to 128 files per batch");
   ArrayList<JSONObject> result=new ArrayList<>();List<File> created=new ArrayList<>();boolean done=false;
   try{
    for(App item:list){

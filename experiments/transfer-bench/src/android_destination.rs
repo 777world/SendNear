@@ -59,14 +59,42 @@ pub(super) fn prepare(name:&str,size:u64,hash:[u8;32])->Result<Option<tokio::fs:
     }
 }
 pub(super) fn complete()->Result<Value>{
+    complete_with_mode("secure_storage")
+}
+pub(super) fn complete_with_mode(mode:&str)->Result<Value>{
     callback(|env,object|{
-        let result=env.call_method(object.as_obj(),"complete","()Ljava/lang/String;",&[])?.l()?;
+        let value=env.new_string(mode)?;
+        let result=env.call_method(object.as_obj(),"completeWithMode","(Ljava/lang/String;)Ljava/lang/String;",&[JValue::Object(value.as_ref())])?.l()?;
         let result=JString::from(result);
         let value:String=env.get_string(&result)?.into();
         let row:Value=serde_json::from_str(&value)?;
         if !row.is_object(){return Err("Invalid destination publication result".into());}
         Ok(row)
     })?.ok_or_else(||"Missing destination callback".into())
+}
+pub(super) fn preallocate_group(entries:&[crate::domain::manifest::ManifestEntry])->Result<()>{
+    let rows=entries.iter().map(|entry|serde_json::json!({
+        "name":entry.name,"size":entry.size,"hash":blake3::Hash::from(entry.hash).to_hex().as_str()
+    })).collect::<Vec<_>>();
+    let raw=serde_json::to_string(&rows)?;
+    callback(|env,object|{
+        let arg=env.new_string(&raw)?;
+        env.call_method(object.as_obj(),"preallocate","(Ljava/lang/String;)V",&[JValue::Object(arg.as_ref())])?.v()?;
+        Ok(())
+    })?;
+    Ok(())
+}
+pub(super) fn finish_batch()->Result<Vec<Value>>{
+    callback(|env,object|{
+        let result=env.call_method(object.as_obj(),"finish","()Ljava/lang/String;",&[])?.l()?;
+        let result=JString::from(result);
+        let value:String=env.get_string(&result)?.into();
+        let rows:Vec<Value>=serde_json::from_str(&value)?;
+        if rows.len()>crate::domain::manifest::MAX_FILES || rows.iter().any(|row|!row.is_object()){
+            return Err("Invalid batch publication result".into());
+        }
+        Ok(rows)
+    })?.ok_or_else(||"Missing batch destination callback".into())
 }
 pub(super) fn verify_descriptor(fd:i32,size:u64,expected:&str)->Result<bool>{
     if size>super::app_session::MAX_FILE{return Err("Destination length out of range".into());}

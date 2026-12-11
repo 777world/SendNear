@@ -15,10 +15,10 @@ public final class DestinationRecoveryTest extends Instrumentation {
     private static final String HASH="6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
     @Override public void onCreate(Bundle args){super.onCreate(args);arguments=args;start();}
     static void check(boolean v,String message){if(!v)throw new AssertionError(message);}
-    private static JSONObject row(SharedPreferences records,String name)throws Exception{
-        for(Map.Entry<String,?> e:records.getAll().entrySet()){
-            if(!(e.getValue() instanceof String))continue;
-            try{JSONObject r=new JSONObject((String)e.getValue());if(name.equals(r.optString("name")))return r;}catch(JSONException ignored){}
+    private static JSONObject row(DirectJournal records,String name)throws Exception{
+        Map<String,String> all=new LinkedHashMap<>(records.pending());all.putAll(records.visibleHistory());
+        for(Map.Entry<String,String> e:all.entrySet()){
+            try{JSONObject r=new JSONObject(e.getValue());if(name.equals(r.optString("name")))return r;}catch(JSONException ignored){}
         }
         throw new IOException("Fixture record missing");
     }
@@ -30,15 +30,15 @@ public final class DestinationRecoveryTest extends Instrumentation {
         try{
             check("ranchu".equals(Build.HARDWARE)||"goldfish".equals(Build.HARDWARE),"emulator required");
             Context ctx=getTargetContext();ContentResolver resolver=ctx.getContentResolver();
-            SharedPreferences prefs=ctx.getSharedPreferences("published-inbox-v1",Context.MODE_PRIVATE);
+            DirectJournal prefs=new DirectJournal(ctx,ctx.getSharedPreferences("published-inbox-v1",Context.MODE_PRIVATE));
             String token=arguments.getString("token","");check(token.matches("[a-f0-9]{32}"),"unique fixture required");
             String full="SendNear-Recovery-"+token+"-full.bin",shortName="SendNear-Recovery-"+token+"-short.bin";
             if("cleanup".equals(arguments.getString("phase"))){
                 String prior=arguments.getString("prior","");
                 check(prior.matches("SendNear-Recovery-QA-[a-f0-9]{8}\\.bin"),"only synthetic prior fixture");
                 int count=0;
-                for(Map.Entry<String,?> e:prefs.getAll().entrySet())if(DirectReceive.isPendingKey(e.getKey())){
-                    JSONObject r=new JSONObject((String)e.getValue());
+                for(Map.Entry<String,String> e:prefs.pending().entrySet())if(DirectReceive.isPendingKey(e.getKey())){
+                    JSONObject r=new JSONObject(e.getValue());
                     check(prior.equals(r.getString("name")),"unrelated pending file");count++;
                 }
                 check(count==1,"expected one known pending test row");

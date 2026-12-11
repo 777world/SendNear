@@ -285,3 +285,15 @@ mod tests {
             .unwrap();
     }
 }
+
+#[cfg(test)]
+mod granular_qa;
+
+// Rust-only development API; no network or FFI dispatch.
+pub mod granular { pub use crate::protocol::batch_v2::{Binding, Digest, Error, Frame, HEADER_BYTES, Message, Role}; pub use crate::infrastructure::transfer_store::live_batch::{PersistentBatch,JournalError,RecoveryRow,RecoveryState,RecoveryReport,inspect_abandoned}; }
+
+#[cfg(any(windows,target_os="android"))]
+pub use app_session::checkpoint::granular_lane as granular_stream;
+
+#[cfg(any(windows,target_os="android"))]
+pub mod granular_offer;

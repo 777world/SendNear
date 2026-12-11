@@ -1,4 +1,7 @@
 //! Explicit paired single-file resume. No peer-controlled destination.
+#[cfg(windows)]
+#[path="checkpoint_publication.rs"]
+pub(crate) mod public_destination;
 use super::{addr, finish_stream, tls};
 #[cfg(windows)]
 use super::{available_bytes, check_capacity, safe_inbox};
@@ -37,6 +40,8 @@ const ALPN: &[u8] = b"sendnear-checkpoint/1";
 const MAGIC: &[u8; 8] = b"SNCP0001";
 const CHUNK: u64 = 4 * 1024 * 1024;
 const MAX_SLOTS: usize = 16;
+#[cfg(any(windows,target_os="android"))]
+const GRANULAR_SLOTS: usize = 128;
 const RECORD: usize = 112;
 const NETWORK_IDLE: Duration = Duration::from_secs(30);
 const TOTAL_DEADLINE: Duration = Duration::from_secs(3600);
@@ -321,7 +326,10 @@ impl Recovery {
         existing: bool,
         inspect: bool,
     ) -> Result<Self> {
-        let parent = root.join("checkpoint-v1");
+        Self::open_in(root,spec,peer,existing,inspect,false).await
+    }
+    async fn open_in(root:&Path,spec:&Spec,peer:Digest,existing:bool,inspect:bool,granular:bool)->Result<Self>{
+        let parent = root.join(if granular {"checkpoint-v2"} else {"checkpoint-v1"});
         let folder = parent.join(&spec.id);
         let mut pins = if existing {
             pin_existing(&folder)?
@@ -333,7 +341,7 @@ impl Recovery {
             for entry in std::fs::read_dir(&parent)? {
                 entry?;
                 count += 1;
-                if count >= MAX_SLOTS {
+                if count >= if granular {GRANULAR_SLOTS*16} else {MAX_SLOTS} {
                     return Err(
                         "Checkpoint storage slots exhausted; review retained local recovery data"
                             .into(),
@@ -358,6 +366,7 @@ impl Recovery {
         let ledger_path = folder.join("checkpoint.bin");
         let exists = present(&stage_path)?;
         let ledger_exists = present(&ledger_path)?;
+        if granular && !existing && (exists || ledger_exists) {return Err("Granular recovery already allocated".into())}
         if existing && (!exists || !ledger_exists) {
             return Err("No retained checkpoint available".into());
         }
@@ -387,6 +396,17 @@ impl Recovery {
         })
     }
 }
+#[cfg(windows)]
+impl Recovery {
+    fn discard(self)->Result<()> {
+        identity(&self.stage,true)?;
+        crate::owned_stage::delete_handle(&self.stage)?;
+        Ok(())
+    }
+}
+#[cfg(any(windows,target_os="android"))]
+#[path="checkpoint_granular.rs"]
+pub mod granular_lane;
 #[cfg(windows)]
 fn pin_existing(path: &Path) -> Result<Vec<File>> {
     if !path.is_absolute()
@@ -586,7 +606,7 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
     )
 }
 #[cfg(windows)]
-fn source(_root: &Path, path: &Path) -> Result<File> {
+pub(crate) fn source(_root: &Path, path: &Path) -> Result<File> {
     if !path.is_absolute() {
         return Err("Source must be absolute".into());
     }
@@ -638,6 +658,27 @@ pub(crate) fn source(root: &Path, path: &Path) -> Result<File> {
     if !meta.is_file() || meta.nlink() != 1 || meta.uid() != owner || meta.mode() & 0o077 != 0 {
         return Err("Unsafe private checkpoint source".into());
     }
+    Ok(file)
+}
+#[cfg(windows)]
+pub(crate) fn granular_source(root:&Path,path:&Path)->Result<File>{source(root,path)}
+#[cfg(target_os="android")]
+pub(crate) fn granular_source(root:&Path,path:&Path)->Result<File>{
+    use rustix::fs::{Mode,OFlags,open,openat};
+    use std::os::unix::fs::MetadataExt;
+    let root=std::fs::canonicalize(root)?;
+    let dir=root.join("checkpoint-source-v2");
+    let name=path.file_name().and_then(|s|s.to_str()).ok_or("Invalid granular snapshot name")?;
+    let ordinal=name.strip_prefix("file-").and_then(|s|s.strip_suffix(".bin")).ok_or("Invalid granular snapshot name")?;
+    if ordinal.len()!=3||!ordinal.bytes().all(|b|b.is_ascii_digit())||ordinal.parse::<usize>()?>=128||path!=dir.join(name){return Err("Granular source must be a private snapshot".into())}
+    let root_fd=File::from(open(&root,OFlags::RDONLY|OFlags::DIRECTORY|OFlags::NOFOLLOW|OFlags::CLOEXEC,Mode::empty())?);
+    let owner=root_fd.metadata()?.uid();
+    let folder=File::from(openat(&root_fd,"checkpoint-source-v2",OFlags::RDONLY|OFlags::DIRECTORY|OFlags::NOFOLLOW|OFlags::CLOEXEC,Mode::empty())?);
+    let meta=folder.metadata()?;
+    if meta.uid()!=owner||meta.mode()&0o077!=0{return Err("Unsafe granular snapshot directory".into())}
+    let file=File::from(openat(&folder,name,OFlags::RDONLY|OFlags::NOFOLLOW|OFlags::NONBLOCK|OFlags::CLOEXEC,Mode::empty())?);
+    let meta=file.metadata()?;
+    if !meta.is_file()||meta.uid()!=owner||meta.nlink()!=1||meta.mode()&0o077!=0{return Err("Unsafe granular snapshot".into())}
     Ok(file)
 }
 pub(super) async fn plan(root: &Path, v: &Value) -> Result<Value> {

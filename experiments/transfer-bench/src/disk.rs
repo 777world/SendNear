@@ -14,6 +14,7 @@ use tokio::{
 const BLOCK: usize = 256 * 1024;
 
 use sendnear_domain::resources::{MAX_BLOCK, StreamPolicy};
+use sendnear_domain::durability::ReceiveDurability;
 fn stream_policy(size: u64) -> StreamPolicy {
     StreamPolicy::new(size, super::progress::stream_parallel())
 }
@@ -77,7 +78,7 @@ async fn hash_exact_report<R: AsyncRead + Unpin>(
     size: u64,
     report: impl FnMut(u64) + Send,
 ) -> Result<Digest> {
-    let mut block = vec![0; size.clamp(1, BLOCK as u64) as usize];
+    let mut block = vec![0; size.clamp(1, MAX_BLOCK as u64) as usize];
     hash_with_buffer(file, size, &mut block, report).await
 }
 async fn hash_with_buffer<R: AsyncRead + Unpin>(
@@ -91,7 +92,7 @@ async fn hash_with_buffer<R: AsyncRead + Unpin>(
     // not make hashing unbounded, and a truncated source must not be accepted.
     let mut left = size;
     while left > 0 {
-        let n = left.min(BLOCK as u64) as usize;
+        let n = left.min(block.len() as u64) as usize;
         file.read_exact(&mut block[..n]).await?;
         h.update(&block[..n]);
         report(n as u64);
@@ -261,16 +262,55 @@ pub(super) async fn receive_open_verified<R: AsyncRead + Unpin>(
     report: impl FnMut(u64) + Send,
     finalization: impl FnMut(ReceivePhase) + Send,
 ) -> Result<Digest> {
+    receive_open_with_durability(
+        stream, file, size, expected, report, finalization, ReceiveDurability::SecureStorage,
+    ).await
+}
+
+/// Only the locally approved ordinary receive path may choose FastTransfer.
+pub(super) async fn receive_open_with_durability<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    file: File,
+    size: u64,
+    expected: Digest,
+    report: impl FnMut(u64) + Send,
+    finalization: impl FnMut(ReceivePhase) + Send,
+    durability: ReceiveDurability,
+) -> Result<Digest> {
     receive_open_buffered(
-        stream,
-        file,
-        size,
-        expected,
-        report,
-        finalization,
-        stream_policy(size),
-    )
-    .await
+        stream, file, size, expected, report, finalization, (stream_policy(size), durability),
+    ).await
+}
+
+// The direct small-file path uses one blocking filesystem job rather than
+// a sequence of per-chunk async filesystem operations. The original large
+// and checkpointed paths retain bounded streaming.
+#[cfg(target_os="android")]
+pub(super) async fn receive_direct_batch_file<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    file: File,
+    size: u64,
+    expected: Digest,
+    mut report: impl FnMut(u64) + Send,
+    mut finalization: impl FnMut(ReceivePhase) + Send,
+) -> Result<Digest> {
+    let limit=if super::progress::stream_parallel(){MAX_BLOCK/2}else{MAX_BLOCK};
+    if size>limit as u64 {
+        return receive_open_verified(stream,file,size,expected,report,finalization).await;
+    }
+    let mut data=vec![0;size as usize];
+    let _telemetry=Telemetry;
+    super::progress::stream_resources(data.len().max(1),data.len());
+    stream.read_exact(&mut data).await?;
+    report(size);
+    finalization(ReceivePhase::Syncing);
+    let file=file.into_std().await;
+    let actual=tokio::task::spawn_blocking(move||
+        crate::infrastructure::verified_small_file::write_verified(file,data,expected)
+    ).await??;
+    finalization(ReceivePhase::Verifying(size));
+    finalization(ReceivePhase::VerifiedBytes(size));
+    Ok(actual)
 }
 
 async fn receive_buffered<R: AsyncRead + Unpin>(
@@ -283,7 +323,7 @@ async fn receive_buffered<R: AsyncRead + Unpin>(
     policy: StreamPolicy,
 ) -> Result<Digest> {
     let file = create_receive_file(path)?;
-    receive_open_buffered(stream, file, size, expected, report, finalization, policy).await
+    receive_open_buffered(stream, file, size, expected, report, finalization, (policy, ReceiveDurability::SecureStorage)).await
 }
 
 async fn receive_open_buffered<R: AsyncRead + Unpin>(
@@ -293,9 +333,9 @@ async fn receive_open_buffered<R: AsyncRead + Unpin>(
     expected: Digest,
     mut report: impl FnMut(u64) + Send,
     mut finalization: impl FnMut(ReceivePhase) + Send,
-    policy: StreamPolicy,
+    policy: (StreamPolicy, ReceiveDurability),
 ) -> Result<Digest> {
-    let mut policy = policy;
+    let (mut policy, durability) = policy;
     let capacity = policy.ceiling();
     debug_assert!((1..=MAX_BLOCK).contains(&capacity));
     let mut block = vec![0; capacity];
@@ -339,9 +379,26 @@ async fn receive_open_buffered<R: AsyncRead + Unpin>(
     super::progress::stream_resources(policy.block(), block.len());
     finalization(ReceivePhase::Syncing);
     file.flush().await?;
+    if durability == ReceiveDurability::FastTransfer {
+        // Flush pending Tokio writes, check the exact descriptor length, and
+        // close our handle. This verifies the stream, NOT durable storage.
+        let meta = file.metadata().await?;
+        if !meta.is_file() || meta.len() != size {
+            return Err("file length mismatch after receive".into());
+        }
+        drop(file.into_std().await);
+        return Ok(expected);
+    }
     file.sync_all().await?;
     // Verify the exact object written, not a second pathname resolution.
     finalization(ReceivePhase::Verifying(size));
+    if size >= sendnear_domain::resources::LARGE_READBACK_MIN {
+        let actual=crate::infrastructure::verified_readback::readback(file,size,block,|n|{
+            finalization(ReceivePhase::VerifiedBytes(n))
+        }).await?;
+        verify(expected,actual)?;
+        return Ok(actual);
+    }
     file.seek(std::io::SeekFrom::Start(0)).await?;
     if file.metadata().await?.len() != size {
         return Err("file length mismatch".into());
@@ -664,6 +721,33 @@ mod exact_hash_tests {
             );
         }
         tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fast_receive_checks_stream_and_length_without_readback() -> Result<()> {
+        let dir=std::env::temp_dir().join(format!("sendnear-fast-{}",super::super::app_session::nonce()?));
+        std::fs::create_dir(&dir)?;
+        let result=async {
+            for (index, data, size, expected, ok) in [
+                (0, &b"abc"[..], 3, *blake3::hash(b"abc").as_bytes(), true),
+                (1, &b""[..], 0, *blake3::hash(b"").as_bytes(), true),
+                (2, &b"ab"[..], 3, *blake3::hash(b"abc").as_bytes(), false),
+                (3, &b"abc"[..], 3, [0;32], false),
+            ] {
+                let path=dir.join(index.to_string());
+                let mut input=data;
+                let mut readback=false;
+                let res=receive_open_with_durability(&mut input,create_receive_file(&path)?,size,expected,|_|{},|phase|{
+                    if matches!(phase,ReceivePhase::Verifying(_)|ReceivePhase::VerifiedBytes(_)){readback=true;}
+                },ReceiveDurability::FastTransfer).await;
+                assert_eq!(res.is_ok(),ok);
+                assert!(!readback);
+                if ok { assert_eq!(std::fs::read(&path)?,data); }
+            }
+            Ok::<(),Box<dyn std::error::Error+Send+Sync>>(())
+        }.await;
+        std::fs::remove_dir_all(dir)?;
+        result
     }
 
     #[tokio::test]

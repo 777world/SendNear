@@ -1,7 +1,9 @@
 //! Manually paired, consent-gated beta file sessions. No discovery trust.
 use super::{Result, disk, verify};
 use crate::domain::manifest::{Manifest, ManifestEntry, add_size, valid_relative_path, validate_count, validate_relative_paths};
+use sendnear_domain::batch::FileEvent;
 use crate::domain::progress::Phase;
+use crate::domain::durability::ReceiveDurability;
 use crate::protocol::manifest::{read as frame_read, write as frame_write};
 #[cfg(test)]
 use crate::domain::manifest::valid_name;
@@ -48,7 +50,7 @@ fn default_alias(cert: &CertificateDer) -> String {
     let b = hash.as_bytes();
     format!("{} {}", A[(b[0] & 31) as usize], B[(b[1] & 31) as usize])
 }
-fn hex(b: &[u8]) -> String {
+pub(super) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 pub(super) fn unhex(s: &str) -> Result<Vec<u8>> {
@@ -201,7 +203,7 @@ async fn safe_inbox(path: &Path) -> Result<Vec<std::fs::File>> {
             Ok(m) if regular_directory(&m) => {},
             Ok(_) => return Err("Unsafe receive directory".into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                tokio::fs::create_dir(dir).await?;
+                match tokio::fs::create_dir(dir).await { Ok(()) => {}, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}, Err(e) => return Err(e.into()), }
                 if !regular_directory(&tokio::fs::symlink_metadata(dir).await?) { return Err("Unsafe receive directory".into()); }
             },
             Err(e) => return Err(e.into()),
@@ -370,18 +372,55 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
             paths.push(f);
         }
         let manifest = Manifest::new(manifest)?;
+        super::progress::track_manifest(&manifest);
         let e = manifest.files();
         frame_write(s, &manifest).await?;
         if s.read_u8().await.map_err(|e| format!("Receiver manifest acceptance missing: {e}"))? != 1 {
             return Err("receiver did not accept".into());
         }
-        for (index, (p, entry)) in paths.iter().zip(e.iter()).enumerate() {
-            let (size, h) = (&entry.size, &entry.hash);
-            disk::send_open_file(s, open_transfer_source(root,p).await?, *size, *h, super::progress::advance).await?;
-            super::progress::phase(Phase::Finalizing);
-            let mut ack = [0; 32];
-            s.read_exact(&mut ack).await.map_err(|e| format!("File {} verification acknowledgement missing: {e}",index+1))?;
-            verify(*h, ack).map_err(|e| format!("File {} verification acknowledgement invalid: {e}",index+1))?;
+        // Bounded small-file windows preserve the ordered wire format.
+        use sendnear_domain::resources::{MAX_BLOCK, SMALL_FILE_WINDOW};
+        let mut index = 0;
+        while index < e.len() {
+            let window = e[index..].iter().take(SMALL_FILE_WINDOW)
+                .take_while(|entry| entry.size <= MAX_BLOCK as u64).count().max(1);
+            let end = index + window;
+            if window == 1 {
+                let entry = &e[index];
+                super::progress::file_event(index, FileEvent::Start);
+                disk::send_open_file(s, open_transfer_source(root, paths[index]).await?,
+                    entry.size, entry.hash, |n|super::progress::file_advance(index,n)).await?;
+                super::progress::file_event(index, FileEvent::PayloadSent);
+                super::progress::phase(Phase::Finalizing);
+                let mut ack = [0; 32];
+                s.read_exact(&mut ack).await.map_err(|e| format!("File {} verification acknowledgement missing: {e}", index + 1))?;
+                verify(entry.hash, ack).map_err(|e| format!("File {} verification acknowledgement invalid: {e}", index + 1))?;
+                super::progress::file_event(index, FileEvent::Verified);
+            } else {
+                let (mut reader, mut writer) = tokio::io::split(&mut *s);
+                let send_window = async {
+                    for i in index..end {
+                        let entry = &e[i];
+                        super::progress::file_event(i, FileEvent::Start);
+                        disk::send_open_file(&mut writer, open_transfer_source(root, paths[i]).await?,
+                            entry.size, entry.hash, |n|super::progress::file_advance(i,n)).await?;
+                        super::progress::file_event(i, FileEvent::PayloadSent);
+                    }
+                    super::progress::phase(Phase::Finalizing);
+                    Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+                };
+                let verify_window = async {
+                    for (i, entry) in e.iter().enumerate().take(end).skip(index) {
+                        let mut ack = [0; 32];
+                        reader.read_exact(&mut ack).await.map_err(|e| format!("File {} verification acknowledgement missing: {e}", i + 1))?;
+                        verify(entry.hash, ack).map_err(|e| format!("File {} verification acknowledgement invalid: {e}", i + 1))?;
+                        super::progress::file_event(i, FileEvent::Verified);
+                    }
+                    Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+                };
+                tokio::try_join!(send_window, verify_window)?;
+            }
+            index = end;
         }
         Ok(json!({"count":e.len(),"bytes":total,"message":"Files sent and verified"}))
     } else {
@@ -397,8 +436,16 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         {
             return Err("Approved file size changed".into());
         }
+        super::progress::track_manifest(&manifest);
+        // Only a single approved flat file can use stream-verified completion.
+        // Provider fallback, grouped batches, folder/recovery and old callers stay strict.
+        let durability = if e.len()==1 && req["approved_count"]==1
+            && req["approved_bytes"].as_u64()==Some(e[0].size)
+            && !e[0].name.contains('/') && !e[0].name.starts_with('.') {
+            ReceiveDurability::from_local_choice(req["receive_durability"].as_str())
+        } else { ReceiveDurability::SecureStorage };
         // A local Android callback is installed only for the approved receive.
-        // Single flat files can bypass private staging while retaining full readback.
+        // Single flat files can bypass private staging. The receiver-local mode determines readback.
         #[cfg(target_os="android")]
         if e.len()==1 && req["approved_count"]==1 && req["approved_bytes"].as_u64()==Some(e[0].size) {
             let (name,size,hash)=(&e[0].name,&e[0].size,&e[0].hash);
@@ -406,21 +453,24 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
                 && let Some(file)=super::android_destination::prepare(name,*size,*hash)?{
                 s.write_u8(1).await?;
                 s.flush().await?;
-                disk::receive_open_verified(s,file,*size,*hash,super::progress::advance,|event|{
+                super::progress::file_event(0, FileEvent::Start);
+                disk::receive_open_with_durability(s,file,*size,*hash,|n|super::progress::file_advance(0,n),|event|{
                     match event{
                         disk::ReceivePhase::Syncing=>super::progress::phase(Phase::Finalizing),
-                        disk::ReceivePhase::Verifying(total)=>super::progress::verify_start(total),
-                        disk::ReceivePhase::VerifiedBytes(bytes)=>super::progress::verify_advance(bytes),
+                        disk::ReceivePhase::Verifying(total)=>{super::progress::verify_start(total);super::progress::file_event(0,FileEvent::VerifyStart);},
+                        disk::ReceivePhase::VerifiedBytes(bytes)=>{super::progress::verify_advance(bytes);super::progress::file_event(0,FileEvent::VerifyBytes(bytes));},
                     }
-                }).await?;
+                },durability).await?;
+                super::progress::file_event(0,FileEvent::Verified);
                 // Seal the cancellation boundary before publishing. Never report
                 // a cancellation after the verified destination became visible.
                 super::progress::seal()?;
                 super::progress::phase(Phase::Finalizing);
-                let row=super::android_destination::complete()?;
+                let row=super::android_destination::complete_with_mode(durability.as_str())?;
+                super::progress::file_event(0,FileEvent::Published);
                 s.write_all(hash).await.map_err(|e|format!("Verified file acknowledgement write failed: {e}"))?;
                 s.flush().await?;
-                return Ok(json!({"count":1,"bytes":size,"message":"File received and published","direct_publication":row}));
+                return Ok(json!({"count":1,"bytes":size,"message":"File received and published","storage_verification":durability.as_str(),"direct_publication":row}));
             }
         }
         // Only a locally supplied request can choose the Windows receive directory.
@@ -466,33 +516,123 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         let _batch_pin=pin_directory(&batch)?;
         s.write_u8(1).await?;
         s.flush().await?;
+        #[cfg(target_os = "android")]
+        let direct_batch = req["approved_count"].as_u64()==Some(e.len() as u64)
+            && req["approved_bytes"].as_u64()==Some(manifest.total()) && e.len()>1;
+        #[cfg(not(target_os = "android"))]
+        let direct_batch = false;
+        let (mut reader,mut writer)=tokio::io::split(s);
+        #[cfg(target_os = "android")]
+        if direct_batch && e.iter().all(|entry|entry.size<=1024*1024) {
+            // Read ahead into a fixed-size pipe while the storage path awaits
+            // durable writes/readback. Never consume beyond the approved bytes.
+            // A sequential legacy sender still receives each ACK independently.
+            let (mut feed,mut buffered)=tokio::io::duplex(2*1024*1024);
+            let bytes=manifest.total();
+            let entries=manifest.into_files();
+            let (_,result)=tokio::try_join!(
+                read_ahead_exact(&mut reader,&mut feed,bytes),
+                receive_batch_entries(&mut buffered,&mut writer,&batch,entries,direct_batch,ReceiveDurability::SecureStorage)
+            )?;
+            return Ok(result);
+        }
+        let durability = if cfg!(windows) { durability } else { ReceiveDurability::SecureStorage };
+        receive_batch_entries(&mut reader,&mut writer,&batch,manifest.into_files(),direct_batch,durability).await
+    }
+}
+
+#[cfg(any(test,target_os="android"))]
+async fn read_ahead_exact<R:AsyncRead+Unpin,W:AsyncWrite+Unpin>(reader:&mut R,writer:&mut W,mut remaining:u64)->Result<()>{
+    let mut buffer=vec![0u8;256*1024];
+    while remaining>0 {
+        let limit=remaining.min(buffer.len() as u64) as usize;
+        // Do not wait for a full chunk: an older sender may be waiting for
+        // the ACK of a smaller file before sending the next one.
+        let n=reader.read(&mut buffer[..limit]).await?;
+        if n==0{return Err("Truncated batch payload".into());}
+        writer.write_all(&buffer[..n]).await?;
+        remaining-=n as u64;
+    }
+    writer.shutdown().await?;
+    Ok(())
+}
+async fn receive_batch_entries<R:AsyncRead+Unpin,W:AsyncWrite+Unpin>(
+    reader:&mut R,writer:&mut W,batch:&Path,entries:Vec<ManifestEntry>,_direct_batch:bool,durability:ReceiveDurability
+)->Result<Value>{
         let mut names = Vec::new();
+        #[cfg(target_os = "android")]
+        let mut direct_rows = Vec::new();
+        #[cfg(target_os = "android")]
+        let file_count = entries.len();
         let mut total = 0;
-        for (index, entry) in manifest.into_files().into_iter().enumerate() {
+        for (index, entry) in entries.iter().cloned().enumerate() {
+            #[cfg(target_os = "android")]
+            if _direct_batch && index%sendnear_domain::resources::ANDROID_ALLOCATION_GROUP==0 {
+                let group=&entries[index..(index+sendnear_domain::resources::ANDROID_ALLOCATION_GROUP).min(file_count)];
+                if group.iter().all(|entry|!entry.name.contains('/')&&!entry.name.starts_with('.')) {
+                    super::android_destination::preallocate_group(group)?;
+                }
+            }
             let ManifestEntry { name: n, size, hash: h } = entry;
-            let (dest,_parent_pins) = receive_destination(&batch, &n).await?;
+            super::progress::file_event(index,FileEvent::Start);
+            #[cfg(target_os = "android")]
+            if _direct_batch && !n.contains('/') && !n.starts_with('.')
+                && let Some(file)=super::android_destination::prepare(&n,size,h)? {
+                disk::receive_direct_batch_file(reader,file,size,h,|n|super::progress::file_advance(index,n),|event|{
+                    match event {
+                        disk::ReceivePhase::Syncing=>super::progress::phase(Phase::Finalizing),
+                        disk::ReceivePhase::Verifying(total)=>{super::progress::verify_start(total);super::progress::file_event(index,FileEvent::VerifyStart);},
+                        disk::ReceivePhase::VerifiedBytes(bytes)=>{super::progress::verify_advance(bytes);super::progress::file_event(index,FileEvent::VerifyBytes(bytes));},
+                    }
+                }).await?;
+                super::progress::before_publication()?;
+                super::progress::phase(Phase::Finalizing);
+                direct_rows.push(super::android_destination::complete()?);
+                super::progress::file_event(index,FileEvent::Verified);
+                if index+1==file_count {
+                    let rows=super::android_destination::finish_batch()?;
+                    if rows.len()!=direct_rows.len(){return Err("Incomplete direct batch publication".into());}
+                    direct_rows=rows;
+                }
+                writer.write_all(&h).await.map_err(|e| format!("File {} verification acknowledgement write failed: {e}",index+1))?;
+                writer.flush().await?;
+                total += size;
+                continue;
+            }
+            let (dest,_parent_pins) = receive_destination(batch, &n).await?;
             let parent = dest.parent().ok_or("invalid receive destination")?;
             let stage = parent.join(format!(".{}.partial", nonce()?));
             let owned=super::owned_stage::OwnedStage::create(&stage)?;
-            disk::receive_open_verified(s, owned.stream()?, size, h, super::progress::advance, |event| {
+            disk::receive_open_with_durability(reader, owned.stream()?, size, h, |n|super::progress::file_advance(index,n), |event| {
                 match event {
                     disk::ReceivePhase::Syncing => super::progress::phase(Phase::Finalizing),
-                    disk::ReceivePhase::Verifying(total) => super::progress::verify_start(total),
-                    disk::ReceivePhase::VerifiedBytes(bytes) => super::progress::verify_advance(bytes),
+                    disk::ReceivePhase::Verifying(total) => {super::progress::verify_start(total);super::progress::file_event(index,FileEvent::VerifyStart);},
+                    disk::ReceivePhase::VerifiedBytes(bytes) => {super::progress::verify_advance(bytes);super::progress::file_event(index,FileEvent::VerifyBytes(bytes));},
                 }
-            }).await?;
+            },durability).await?;
             super::progress::phase(Phase::Finalizing);
             super::progress::before_publication()?;
             owned.publish(&dest)?;
-            s.write_all(&h).await.map_err(|e| format!("File {} verification acknowledgement write failed: {e}",index+1))?;
-            s.flush().await.map_err(|e| format!("File {} verification acknowledgement flush failed: {e}",index+1))?;
+            super::progress::file_event(index,FileEvent::Verified);
+            #[cfg(target_os = "android")]
+            if index+1==file_count && !direct_rows.is_empty() {
+                let rows=super::android_destination::finish_batch()?;
+                if rows.len()!=direct_rows.len(){return Err("Incomplete direct batch publication".into());}
+                direct_rows=rows;
+            }
+            writer.write_all(&h).await.map_err(|e| format!("File {} verification acknowledgement write failed: {e}",index+1))?;
+            writer.flush().await.map_err(|e| format!("File {} verification acknowledgement flush failed: {e}",index+1))?;
             total += size;
             names.push(n);
         }
+        #[cfg(target_os = "android")]
+        if !direct_rows.is_empty() {
+            if names.is_empty() { let _ = tokio::fs::remove_dir(batch).await; }
+            return Ok(json!({"count":names.len()+direct_rows.len(),"bytes":total,"message":"Files received and verified","directory":batch,"files":names,"storage_verification":ReceiveDurability::SecureStorage.as_str(),"direct_publications":direct_rows}));
+        }
         Ok(
-            json!({"count":names.len(),"bytes":total,"message":"Files received and verified","directory":batch,"files":names}),
+            json!({"count":names.len(),"bytes":total,"message":"Files received and verified","storage_verification":durability.as_str(),"directory":batch,"files":names}),
         )
-    }
 }
 // Both endpoints send TLS close_notify and then drain the peer's close.
 // Never substitute transport closure for the authenticated per-file ACK.
@@ -682,6 +822,7 @@ pub(crate) async fn execute(root: &Path, req: &Value) -> Result<Value> {
                     let (socket, remote) = l.accept().await?;
                     drop(advert);
                     if !matches!(remote.ip(),std::net::IpAddr::V4(i) if i.is_loopback()||super::discovery::on_local_subnet(i)){return Err("connection outside local subnet rejected".into());}
+                    socket.set_nodelay(true)?;
                     let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(s))
                         .accept(socket)
                         .await?;
@@ -696,6 +837,7 @@ pub(crate) async fn execute(root: &Path, req: &Value) -> Result<Value> {
                     Ok(result)
                 } else {
                     let socket = TcpStream::connect(a).await?;
+                    socket.set_nodelay(true)?;
                     let mut stream = tokio_rustls::TlsConnector::from(Arc::new(c))
                         .connect(ServerName::try_from("localhost")?, socket)
                         .await?;
@@ -718,6 +860,8 @@ pub(crate) async fn execute(root: &Path, req: &Value) -> Result<Value> {
 // This read-only mailbox snapshot must not acquire the serialized transfer
 // request guard or build a Tokio runtime. Never create an identity here.
 pub(super) fn fast_inbox(root:&Path,raw:&str)->Option<String>{
+    #[cfg(any(windows,target_os="android"))]
+    if let Some(reply)=crate::application::granular_bridge::concurrent(root,raw){return Some(reply)}
     let request=crate::application::commands::Request::parse(raw).ok()?;
     if let Some(result)=request.local_control(root){return Some(crate::application::service::envelope(result));}
     if !request.read_only(){return None;}
@@ -789,6 +933,67 @@ mod tests {
             assert!(err.contains(if wrong {"acknowledgement invalid"}else{"acknowledgement missing"}),"{err}");
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+    #[tokio::test]
+    async fn small_batch_pipeline_requires_all_ordered_acks() {
+        for wrong in [false, true] {
+            let root = std::env::temp_dir().join(format!("sendnear-pipeline-{}", nonce().unwrap()));
+            std::fs::create_dir(&root).unwrap();
+            let a_path = root.join("a");
+            let b_path = root.join("b");
+            std::fs::write(&a_path, b"abc").unwrap();
+            std::fs::write(&b_path, b"def").unwrap();
+            let req = json!({"op":"send","files":[{"path":a_path,"name":"a.txt"},{"path":b_path,"name":"b.txt"}]});
+            let (mut a, mut b) = tokio::io::duplex(4096);
+            let peer = async {
+                let mut role = [0; 4];
+                b.read_exact(&mut role).await.unwrap();
+                b.write_all(b"SNR1").await.unwrap();
+                let manifest = frame_read(&mut b).await.unwrap();
+                b.write_u8(1).await.unwrap();
+                // A test peer delays the first ACK until both small payloads arrive.
+                let mut data = [0; 6];
+                b.read_exact(&mut data).await.unwrap();
+                assert_eq!(&data, b"abcdef");
+                b.write_all(&manifest.files()[0].hash).await.unwrap();
+                b.write_all(&if wrong { [0; 32] } else { manifest.files()[1].hash }).await.unwrap();
+                b.shutdown().await.unwrap();
+            };
+            let (result, _) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(exchange(&mut a, &root, &req), peer)
+            }).await.unwrap();
+            if wrong {
+                assert!(result.unwrap_err().to_string().contains("File 2 verification acknowledgement invalid"));
+            } else {
+                assert_eq!(result.unwrap()["count"], 2);
+            }
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+    #[tokio::test]
+    async fn read_ahead_preserves_boundaries_and_short_sender_progress() {
+        let (mut peer, mut wire)=tokio::io::duplex(64);
+        let (mut feed,mut buffered)=tokio::io::duplex(8);
+        let (mut read,mut ack)=tokio::io::split(&mut wire);
+        let peer_task=async {
+            peer.write_all(b"abc").await.unwrap();
+            assert_eq!(peer.read_u8().await.unwrap(),1);
+            peer.write_all(b"defghTAIL").await.unwrap();
+        };
+        let consume=async {
+            let mut first=[0;3];buffered.read_exact(&mut first).await.unwrap();
+            assert_eq!(&first,b"abc");
+            ack.write_u8(1).await.unwrap();
+            let mut second=[0;5];buffered.read_exact(&mut second).await.unwrap();
+            assert_eq!(&second,b"defgh");
+            assert_eq!(buffered.read(&mut [0;1]).await.unwrap(),0);
+        };
+        tokio::time::timeout(Duration::from_secs(3),async {
+            let (result,_,_)=tokio::join!(read_ahead_exact(&mut read,&mut feed,8),consume,peer_task);
+            result.unwrap();
+        }).await.unwrap();
+        let mut tail=[0;4];read.read_exact(&mut tail).await.unwrap();
+        assert_eq!(&tail,b"TAIL");
     }
     #[test]
     fn names() {

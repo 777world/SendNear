@@ -145,11 +145,17 @@ fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str().ok_or_else(|| format!("Missing {k}").into())
 }
 fn check(v: &Value) -> Result<()> {
+    if v.get("granular").is_some() {
+        #[cfg(any(windows,target_os="android"))]
+        crate::granular_offer::check_offer(v)?;
+        #[cfg(not(any(windows,target_os="android")))]
+        return Err("Granular offers unsupported".into());
+    }
     let (session, sender, target) = key(v);
     let _ = offer::code(sender, target, session)?;
     if !offer::safe_name(field(v, "name")?)
         || !matches!(v["mode"].as_str(), Some("listen" | "connect"))
-        || !matches!(v["count"].as_u64(), Some(1..=32))
+        || !v["count"].as_u64().is_some_and(|n| (1..=crate::domain::manifest::MAX_FILES as u64).contains(&n))
         || v["bytes"].as_u64().is_none_or(|n| n > app::MAX_TOTAL)
         || app::fingerprint(&offer::cert(field(v, "card")?)?) != sender
     {
@@ -228,10 +234,17 @@ pub(super) fn incoming(own: &str) -> Result<Vec<Value>> {
     let mut b = BOX.lock().map_err(|_| "Offer mailbox unavailable")?;
     prune(&mut b);
     Ok(b.iter()
-        .filter(|e| e.own == own && !e.outgoing && e.ready.is_none())
+        .filter(|e| e.own == own && !e.outgoing && e.ready.is_none() && e.value.get("granular").is_none())
         .map(|e| e.value.clone())
         .collect())
 }
+#[cfg(any(windows,target_os="android"))]
+pub(super) fn granular_incoming(own:&str)->Result<Vec<Value>>{
+    let mut b=BOX.lock().map_err(|_|"Offer mailbox unavailable")?;prune(&mut b);
+    Ok(b.iter().filter(|e|e.own==own&&!e.outgoing&&e.ready.is_none()&&e.value.get("granular").is_some()).map(|e|e.value.clone()).collect())
+}
+#[cfg(any(windows,target_os="android"))]
+pub(super) fn clear_granular_pending(own:&str){if let Ok(mut b)=BOX.lock(){b.retain(|e|e.own!=own||e.outgoing||e.ready.is_some()||e.value.get("granular").is_none());}}
 pub(super) fn approve(own: &str, v: &Value, addr: SocketAddr) -> Result<Guard> {
     let mut b = BOX.lock().map_err(|_| "Offer mailbox unavailable")?;
     prune(&mut b);
@@ -284,6 +297,7 @@ async fn read<S: AsyncRead + Unpin>(s: &mut S) -> Result<Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 pub(super) async fn serve(mut s: TcpStream, root: &Path, own: &str) -> Result<()> {
+    s.set_nodelay(true)?;
     // The first card is PUBLIC. The TLS handshake must prove possession before
     // accepting any control message. No root certificate-store changes.
     let n = s.read_u16().await? as usize;
@@ -312,6 +326,10 @@ pub(super) async fn serve(mut s: TcpStream, root: &Path, own: &str) -> Result<()
         match field(&req, "op")? {
             "qr_hello" => qr_hello(own,&sender,public,addr,&req),
             "device_probe" => Ok(json!({"id":own})),
+            #[cfg(any(windows,target_os="android"))]
+            "granular_probe" => crate::granular_offer::when_available(root,own,||Ok(json!({"version":2}))),
+            #[cfg(any(windows,target_os="android"))]
+            "granular_status" | "granular_control" | "granular_page" => crate::granular_offer::remote_request(root,&sender,&req),
             "submit" => {
                 let mut v = req["offer"].clone();
                 check(&v)?;
@@ -326,6 +344,8 @@ pub(super) async fn serve(mut s: TcpStream, root: &Path, own: &str) -> Result<()
                 v["address"] = json!(SocketAddr::new(addr.ip(), port).to_string());
                 v["code"] = json!(offer::code(&sender, own, field(&v, "session")?)?);
                 v["direct"] = json!(true);
+                #[cfg(any(windows,target_os="android"))]
+                if v.get("granular").is_some(){return crate::granular_offer::when_available(root,own,||{insert(own,v,false)?;Ok(json!({"accepted_for_review":true}))})}
                 insert(own, v, false)?;
                 Ok(json!({"accepted_for_review":true}))
             }
@@ -361,7 +381,7 @@ pub(super) async fn serve(mut s: TcpStream, root: &Path, own: &str) -> Result<()
                 prune(&mut b);
                 let found: Vec<Value> = b
                     .iter()
-                    .filter(|e| e.own == own && e.outgoing && e.value["target"] == sender)
+                    .filter(|e| e.own == own && e.outgoing && e.value["target"] == sender && e.value.get("granular").is_none())
                     .map(|e| e.value.clone())
                     .collect();
                 Ok(json!({"offers":found}))
@@ -395,9 +415,13 @@ pub(super) async fn call(
     config.alpn_protocols = vec![ALPN.to_vec()];
     tokio::time::timeout(Duration::from_secs(3), async {
         let mut s = TcpStream::connect(a).await?;
-        s.write_all(MAGIC).await?;
-        s.write_u16(public.len() as u16).await?;
-        s.write_all(public.as_bytes()).await?;
+        s.set_nodelay(true)?;
+        // Preserve wire bytes while emitting the bounded identity header in one write.
+        let mut header = Vec::with_capacity(MAGIC.len() + 2 + public.len());
+        header.extend_from_slice(MAGIC);
+        header.extend_from_slice(&(public.len() as u16).to_be_bytes());
+        header.extend_from_slice(public.as_bytes());
+        s.write_all(&header).await?;
         s.flush().await?;
         let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
             .connect(ServerName::try_from("localhost")?, s)

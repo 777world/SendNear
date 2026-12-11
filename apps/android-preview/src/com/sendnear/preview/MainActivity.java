@@ -37,7 +37,7 @@ public final class MainActivity extends Activity {
     private final android.util.LruCache<String,android.graphics.Bitmap> thumbnailCache=new android.util.LruCache<String,android.graphics.Bitmap>(3*1024*1024){
         @Override protected int sizeOf(String key,android.graphics.Bitmap value){return value.getAllocationByteCount();}
     };
-    private String settingsState(){return visible+"|"+presenceReady+"|"+busy+"|"+alias+"|"+peer+"|"+verifiedPeers.keySet()+"|"+feedback.permitted();}
+    private String settingsState(){return visible+"|"+presenceReady+"|"+busy+"|"+alias+"|"+peer+"|"+verifiedPeers.keySet()+"|"+feedback.permitted()+"|"+receiveDurability();}
     private static void detach(View view){
         if(view!=null&&view.getParent() instanceof android.view.ViewGroup)
             ((android.view.ViewGroup)view.getParent()).removeView(view);
@@ -103,9 +103,13 @@ public final class MainActivity extends Activity {
     }
     private final Runnable progressTick=new Runnable(){public void run(){
         if(!foreground)return;
-        refreshAttempts();
+        refreshAttempts();refreshGranular();
         if(busy&&transferBar!=null){try{
             long[] p=Engine.progress();
+            if(receivingTransfer&&transferRunning&&p!=null&&p.length>=3&&p[2]>=256L*1024*1024&&p[0]>0&&p[0]!=measuredReceivePhase){
+                measuredReceivePhase=p[0];
+                android.util.Log.i("SendNearPerf","large receive phase "+p[0]+" at "+(android.os.SystemClock.elapsedRealtime()-measuredReceiveStart)+" ms");
+            }
             if(transferRunning&&p!=null&&p.length>=3&&p[0]>0&&activeTransferId==null){try{activeTransferId=engineClient.activeTransferId();}catch(Exception ignored){}}
             if(cancelTransferButton!=null){cancelTransferButton.setVisibility(transferRunning&&p!=null&&p.length>=3&&p[0]>0&&activeTransferId!=null?View.VISIBLE:View.GONE);cancelTransferButton.setEnabled(!cancelRequested);}
             SavingProgress saved=saving;
@@ -178,7 +182,8 @@ public final class MainActivity extends Activity {
     private String transferPeer="";
     private TextView transferTitle,transferPercent;
     private int lastTransferPermille;
-    private void beginTransfer(){activeTransferId=null;cancelRequested=false;transferRunning=true;try{startForegroundService(new Intent(this,TransferService.class));}catch(Exception ex){android.util.Log.w("SendNear","Cannot start foreground transfer service",ex);}}
+    private long measuredReceivePhase=-1,measuredReceiveStart;
+    private void beginTransfer(){measuredReceivePhase=-1;measuredReceiveStart=android.os.SystemClock.elapsedRealtime();activeTransferId=null;cancelRequested=false;transferRunning=true;try{startForegroundService(new Intent(this,TransferService.class));}catch(Exception ex){android.util.Log.w("SendNear","Cannot start foreground transfer service",ex);}}
     private void endTransfer(){transferRunning=false;receivingTransfer=false;transferPeer="";stopService(new Intent(this,TransferService.class));if(!foreground&&!destroyed)stopVisibility();}
     private void probeConnections(){
         if(busy||offerDialog||pickerOpen||!foreground||verifiedPeers.isEmpty()||android.os.SystemClock.elapsedRealtime()-lastProbe<10000)return;
@@ -273,7 +278,7 @@ public final class MainActivity extends Activity {
     private JSONObject obj(String op){JSONObject j=new JSONObject();try{j.put("op",op);}catch(Exception e){throw new RuntimeException(e);}return j;}
     private JSONObject request(JSONObject req)throws Exception{return request(req,null);}
     private EngineClient engineClient;
-    private JSONObject request(JSONObject req,DirectReceive destination)throws Exception{
+    private JSONObject request(JSONObject req,ReceiveDestination destination)throws Exception{
         return engineClient.request(req,destination);
     }
     @Override public void onCreate(Bundle s){int mode=getPreferences(0).getInt("theme_mode",2);boolean dark=mode==2||(mode==0&&(getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES);darkAppearance=dark;setTheme(dark?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);super.onCreate(s);uiLanguage=getPreferences(0).getString("language","en");bodyFont=loadFont("IBMPlexSans.ttf");displayFont=loadFont("SpaceGrotesk.ttf");monoFont=loadFont("IBMPlexMono.ttf");appRoot=new File(getFilesDir(),"app");appRoot.mkdirs();engineClient=new EngineClient(this,appRoot);sharedInbox=new SharedInbox(this,appRoot);feedback=new Feedback(this);restoreSelection();loadFavorites();
@@ -292,7 +297,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putString("current_tab",tab);state.putBoolean("favorites_only",favoritesOnly);}
     @Override protected void onStart(){super.onStart();foreground=true;if(fingerprint.isEmpty()&&!busy&&!pickerOpen)refreshIdentity();discoveryHandler.removeCallbacks(discoverTick);discoveryHandler.post(discoverTick);discoveryHandler.removeCallbacks(inboxTick);discoveryHandler.post(inboxTick);discoveryHandler.removeCallbacks(progressTick);discoveryHandler.post(progressTick);}
-    @Override protected void onStop(){cancelNavigationMotion();cachedSettings=null;cachedSettingsState="";cachedSendChoices=null;foreground=false;discoveryHandler.removeCallbacks(discoverTick);discoveryHandler.removeCallbacks(inboxTick);discoveryHandler.removeCallbacks(progressTick);stopVisibility();super.onStop();}
+    @Override protected void onStop(){cancelNavigationMotion();cachedSettings=null;cachedSettingsState="";cachedSendChoices=null;foreground=false;if(granularEnabled||granularToggleBusy)setGranularAvailability(false);discoveryHandler.removeCallbacks(discoverTick);discoveryHandler.removeCallbacks(inboxTick);discoveryHandler.removeCallbacks(progressTick);stopVisibility();super.onStop();}
     private void stopVisibility(){if(visibilityWorker.isShutdown())return;visibilityWorker.execute(()->EngineLifecycle.VISIBILITY.stop(visibilityToken,()->(!foreground&&!transferRunning)||!visible,()->Engine.stopPresence(),()->{presenceReady=false;releaseVisibilityMulticast();}));}
     private void releaseVisibilityMulticast(){if(visibilityMulticast!=null&&visibilityMulticast.isHeld())visibilityMulticast.release();visibilityMulticast=null;}
     private void startVisibility()throws Exception{EngineLifecycle.VISIBILITY.start(visibilityToken,()->(foreground||transferRunning)&&visible&&!destroyed,()->{android.net.wifi.WifiManager wifi=(android.net.wifi.WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);if(visibilityMulticast==null&&wifi!=null){visibilityMulticast=wifi.createMulticastLock("SendNear-visible");visibilityMulticast.setReferenceCounted(false);visibilityMulticast.acquire();}try{JSONObject p=obj("presence_start");p.put("name",deviceName());p.put("port",getPreferences(0).getInt("control_port",45843));request(p);presenceReady=true;}catch(Exception e){presenceReady=false;releaseVisibilityMulticast();throw e;}});}
@@ -481,27 +486,38 @@ public final class MainActivity extends Activity {
         return empty;
     }
     private void receiveOffer(JSONObject offer,boolean quick){receiveOffer(offer,quick,false);}
+    private String receiveDurability(){
+        try{return "fast_transfer".equals(getPreferences(0).getString("receive_durability","fast_transfer"))?"fast_transfer":"secure_storage";}
+        catch(ClassCastException invalid){return "secure_storage";}
+    }
     private void receiveOffer(JSONObject offer,boolean quick,boolean qrAuto){
         if(!foreground)return;String key=offer.optString("session"),name=offer.optString("name");int count=offer.optInt("count");ArrayList<JSONObject> saved=new ArrayList<>();
+        final String durability=receiveDurability();
         feedback.cancel(key,"incoming");saving=new SavingProgress("",0,0);receivingTransfer=true;transferPeer=name;beginTransfer();
         perform(()->{long bytes=offer.optLong("bytes",-1);if(bytes<0||bytes>Math.max(0,(appRoot.getUsableSpace()-128L*1024*1024)/2))throw new IOException("Not enough free space to receive and safely publish this batch");
-            JSONObject q=obj("offer_accept");q.put("offer",offer);q.put("quick",quick);q.put("qr_auto",qrAuto);
+            JSONObject q=obj("offer_accept");q.put("offer",offer);q.put("quick",quick);q.put("qr_auto",qrAuto);q.put("receive_durability",durability);
             long started=android.os.SystemClock.elapsedRealtime();
             JSONObject received;
-            try(DirectReceive direct=count==1?sharedInbox.directReceive(key,bytes,(phase,done,total)->{saving=new SavingProgress(phase,done,total);}):null){
+            try(ReceiveDestination direct=sharedInbox.directReceive(key,bytes,count,(phase,done,total)->{saving=new SavingProgress(phase,done,total);})){
                 received=request(q,direct);
             }
             android.util.Log.i("SendNearPerf","native receive "+(android.os.SystemClock.elapsedRealtime()-started)+" ms");
             JSONObject directRow=received.optJSONObject("direct_publication");
             if(directRow!=null){
                 saved.add(directRow);
-                android.util.Log.i("SendNearPerf","verified direct destination; no staging copy");
-                return "Received 1 file(s) · saved to phone";
+                String appliedMode="fast_transfer".equals(received.optString("storage_verification"))?"Fast Mode":"Regular Mode";
+                android.util.Log.i("SendNearPerf","direct destination published; "+appliedMode);
+                saving=new SavingProgress("Saved · "+appliedMode,0,0);
+                return "Received 1 file · "+appliedMode;
             }
+            JSONArray directRows=received.optJSONArray("direct_publications");
+            if(directRows!=null)for(int i=0;i<directRows.length();i++)saved.add(directRows.getJSONObject(i));
+            JSONArray staged=received.getJSONArray("files");
+            if(staged.length()==0&&saved.size()==count)return "Received "+count+" file(s) - saved to phone";
             long publishing=android.os.SystemClock.elapsedRealtime();saving=new SavingProgress("Preparing to save",0,0);
             String result=sharedInbox.publishBatch(received,saved,(phase,done,total)->{saving=new SavingProgress(phase,done,total);});
             android.util.Log.i("SendNearPerf","receive publication "+(android.os.SystemClock.elapsedRealtime()-publishing)+" ms");
-            if(saved.size()!=count)throw new IOException(result);return result;},null,(ok,detail)->{
+            if(saved.size()!=count)throw new IOException(result);return "Received "+saved.size()+" file(s) - saved to phone";},null,(ok,detail)->{
             saving=new SavingProgress("",0,0);endTransfer();boolean complete=ok&&saved.size()==count;Map<String,Feedback.Action> actions=new LinkedHashMap<>();
             if(complete&&!saved.isEmpty()){JSONObject first=saved.get(0);if(saved.size()==1)actions.put("Open file",new Feedback.Action("file",first.optString("historyKey")));actions.put("Open folder",new Feedback.Action("folder",first.optString("folder")));}
             else actions.put("Open activity",new Feedback.Action("history",""));
@@ -533,10 +549,10 @@ public final class MainActivity extends Activity {
             if(Intent.ACTION_SEND_MULTIPLE.equals(action)){ArrayList<Uri> supplied=intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);if(supplied!=null)uris.addAll(supplied);}
             else{Uri uri=intent.getParcelableExtra(Intent.EXTRA_STREAM);if(uri!=null)uris.add(uri);}
             if(uris.isEmpty()&&intent.getClipData()!=null)for(int i=0;i<intent.getClipData().getItemCount();i++){Uri uri=intent.getClipData().getItemAt(i).getUri();if(uri!=null)uris.add(uri);}
-            if(uris.size()>32)throw new IOException("Select at most 32 files");for(Uri uri:uris)if(uri==null||!"content".equals(uri.getScheme()))throw new IOException("Only shared content files are supported");
+            if(uris.size()>128)throw new IOException("Select at most 128 files");for(Uri uri:uris)if(uri==null||!"content".equals(uri.getScheme()))throw new IOException("Only shared content files are supported");
             String text=intent.getStringExtra(Intent.EXTRA_TEXT);tab="Send";selectedDeviceId="";
             if(!uris.isEmpty())queuePicker(()->commitExtras(SelectionImport.stage(this,uris,selected.size(),selectedBytes())));
-            else if(text!=null&&!text.isEmpty())queuePicker(()->{byte[] data=text.getBytes(java.nio.charset.StandardCharsets.UTF_8);if(data.length>1048576||selected.size()>=32)throw new IOException("Text or selection limit exceeded");
+            else if(text!=null&&!text.isEmpty())queuePicker(()->{byte[] data=text.getBytes(java.nio.charset.StandardCharsets.UTF_8);if(data.length>1048576||selected.size()>=128)throw new IOException("Text or selection limit exceeded");
                 File f=File.createTempFile("text-",".txt",getCacheDir());try{try(FileOutputStream out=new FileOutputStream(f)){out.write(data);}ArrayList<JSONObject> add=new ArrayList<>();add.add(new JSONObject().put("path",f.getAbsolutePath()).put("name","Shared text.txt"));return commitExtras(add);}catch(Exception ex){f.delete();throw ex;}});
             else{message="No supported shared content";render();}
         }catch(Exception ex){message="Share: "+ex.getMessage();render();}
@@ -567,8 +583,86 @@ public final class MainActivity extends Activity {
             try{int color=editor.color();if(!getPreferences(0).edit().putInt("custom_accent",color).putString("accent","Custom").commit())throw new IOException("Could not save accent");recreate();}catch(Exception ex){message=ex.getMessage();}
         }).setOnDismissListener(d->{activeAccentEditor=null;editor.releaseImage();finishDialog(null);}).show();
     }
+    private boolean homeModeEffectPending;
+    private void selectReceiveMode(boolean fast){
+        if(busy||offerDialog||pickerOpen||destroyed)return;
+        String value=fast?"fast_transfer":"secure_storage";
+        if(value.equals(receiveDurability()))return;
+        if(getPreferences(0).edit().putString("receive_durability",value).commit()){
+            homeModeEffectPending=tab.equals("Receive");
+        }else message="Could not save transfer preference";
+        render();
+    }
+    private android.graphics.drawable.Drawable modeIcon(boolean fast,int color){
+        android.graphics.drawable.Drawable icon=new android.graphics.drawable.Drawable(){
+            private final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            {paint.setColor(color);paint.setStyle(android.graphics.Paint.Style.STROKE);paint.setStrokeWidth(1.8f);paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);}
+            private void stroke(android.graphics.Canvas c,float... xy){
+                android.graphics.Path p=new android.graphics.Path();p.moveTo(xy[0],xy[1]);
+                for(int i=2;i<xy.length;i+=2)p.lineTo(xy[i],xy[i+1]);c.drawPath(p,paint);
+            }
+            @Override public void draw(android.graphics.Canvas c){
+                android.graphics.Rect r=getBounds();c.save();c.translate(r.left,r.top);c.scale(r.width()/24f,r.height()/24f);
+                if(fast)stroke(c,13,2,4,13,11,13,10,22,20,10,13,10,13,2);
+                else{stroke(c,12,3,20,6,19,14,16,18,12,21,8,18,5,14,4,6,12,3);stroke(c,8,12,11,15,16,9);}
+                c.restore();
+            }
+            @Override public void setAlpha(int alpha){paint.setAlpha(alpha);invalidateSelf();}
+            @Override public void setColorFilter(android.graphics.ColorFilter filter){paint.setColorFilter(filter);invalidateSelf();}
+            @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
+        };
+        icon.setBounds(0,0,dp(15),dp(15));return icon;
+    }
+    private void playHomeModeEffect(Button b,boolean fast){
+        b.post(()->{
+            if(!b.isAttachedToWindow()||!animationAllowed()||busy)return;
+            b.animate().cancel();
+            boolean quiet=animationStyle().equals("Minimal")||animationStyle().equals("Fade");
+            b.setAlpha(fast?.74f:.88f);
+            if(!quiet){if(fast)b.setTranslationX(-dp(4));else{b.setScaleX(.94f);b.setScaleY(.94f);}}
+            b.animate().translationX(0).scaleX(1).scaleY(1).alpha(1)
+                .setDuration(fast?150:260).setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        });
+    }
+    private View homeReceiveMode(){
+        boolean fast="fast_transfer".equals(receiveDurability()),effect=homeModeEffectPending;
+        homeModeEffectPending=false;
+        LinearLayout control=stack();control.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        LinearLayout segments=new LinearLayout(this);segments.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        segments.setBackground(new android.graphics.drawable.InsetDrawable(shape(sunken,18,true),0,dp(6),0,dp(6)));
+        segments.setPadding(dp(3),0,dp(3),0);
+        for(int i=0;i<2;i++){
+            final boolean choice=i==0;boolean active=choice==fast;int ink=active?accent:muted;
+            Button b=button(choice?"Fast Mode":"Regular Mode",false,()->selectReceiveMode(choice));
+            b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setMinWidth(0);b.setMinimumWidth(0);
+            b.setTextSize(12);b.setMaxLines(2);b.setSelected(active);b.setTextColor(ink);
+            b.setCompoundDrawablesRelative(modeIcon(choice,ink),null,null,null);b.setCompoundDrawablePadding(dp(4));
+            android.graphics.drawable.Drawable surface=new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x24808080),shape(active?accentSoft:Color.TRANSPARENT,15,false),shape(Color.WHITE,15,false));
+            b.setBackground(new android.graphics.drawable.InsetDrawable(surface,0,dp(8),0,dp(8)));
+            b.setPadding(dp(7),dp(8),dp(7),dp(8));
+            b.setContentDescription((choice?"Fast Mode":"Regular Mode")+(active?", selected":""));
+            b.setEnabled(!busy&&!offerDialog&&!pickerOpen);
+            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,-2,1);if(i==1)params.leftMargin=dp(2);
+            segments.addView(b,params);
+            if(active&&effect)playHomeModeEffect(b,choice);
+        }
+        float fontScale=Math.max(1,Math.min(1.35f,getResources().getConfiguration().fontScale));
+        int width=Math.min(dp(232*fontScale),Math.max(0,getResources().getDisplayMetrics().widthPixels-dp(64)));
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(width,-2);p.topMargin=dp(1);control.addView(segments,p);
+        return control;
+    }
     private void receiveSettings(){
-        section("RECEIVING");LinearLayout c=box();add(c,text(sharedInbox.destinationLabel(),13,fg,false),0);
+        section("RECEIVING");LinearLayout c=box();
+        add(c,settingRow("Transfer mode","fast_transfer".equals(receiveDurability())?"Fast Mode":"Regular Mode",()->{
+            if(busy||offerDialog||pickerOpen)return;
+            new NearPanel().setTitle("Transfer mode").setSingleChoiceItems(new String[]{"Fast Mode","Regular Mode"},"fast_transfer".equals(receiveDurability())?0:1,(dialog,which)->{
+                dialog.dismiss();selectReceiveMode(which==0);
+            }).setNegativeButton("Cancel",null).show();
+        }),0);
+        add(c,text("fast_transfer".equals(receiveDurability())?"Encrypted and stream-verified. Normal storage writeback; no full disk readback. A sudden power loss may affect saved data.":"Encrypted, synchronized to storage and read back in full for verification.",12,muted,false),4);
+        add(c,text("Fast Mode applies to ordinary single files saved automatically. Batches, custom folders and recovery use Regular Mode.",12,muted,false),4);
+        add(c,text(sharedInbox.destinationLabel(),13,fg,false),8);
         add(c,settingRow("Choose receive folder","",this::chooseReceiveFolder),6);
         if(!sharedInbox.destinationLabel().startsWith("Automatic:"))add(c,button("Reset receive folder",false,()->{try{sharedInbox.setDestination(null,0);render();}catch(Exception ex){message=ex.getMessage();render();}}),8);
         String quick=getPreferences(0).getString("quick_peer","");add(c,button(quick.isEmpty()?"Enable trusted quick receive":"Disable trusted quick receive",false,this::toggleQuickReceive),8);
@@ -678,8 +772,8 @@ public final class MainActivity extends Activity {
     private void queuePicker(Work work,Runnable onSuccess){pendingPicker.addLast(()->perform(work,onSuccess));drainPicker();}
     private void finishDialog(Runnable next){offerDialog=false;if(!destroyed&&next!=null)next.run();drainPicker();}
     private void persistSelection()throws IOException{if(!getPreferences(0).edit().putString("selection",new JSONArray(selected).toString()).commit())throw new IOException("Cannot preserve selection");}
-    private void restoreSelection(){try{JSONArray a=new JSONArray(getPreferences(0).getString("selection","[]"));for(int i=0;i<a.length()&&i<32;i++){JSONObject f=a.getJSONObject(i);if(f.has("uri")){if(SelectionImport.hasGrant(this,Uri.parse(SelectionImport.grant(f)))&&f.optLong("size",-1)>=0)selected.add(f);continue;}File path=new File(f.getString("path")).getCanonicalFile();if(path.isFile()&&getCacheDir().getCanonicalFile().equals(path.getParentFile())&&path.getName().matches("(send-|text-).*"))selected.add(f);}}catch(Exception ignored){}}
-    private void render(){++renderGeneration;cancelNavigationMotion();
+    private void restoreSelection(){try{JSONArray a=new JSONArray(getPreferences(0).getString("selection","[]"));for(int i=0;i<a.length()&&i<128;i++){JSONObject f=a.getJSONObject(i);if(f.has("uri")){if(SelectionImport.hasGrant(this,Uri.parse(SelectionImport.grant(f)))&&f.optLong("size",-1)>=0)selected.add(f);continue;}File path=new File(f.getString("path")).getCanonicalFile();if(path.isFile()&&getCacheDir().getCanonicalFile().equals(path.getParentFile())&&path.getName().matches("(send-|text-).*"))selected.add(f);}}catch(Exception ignored){}}
+    private void render(){if(!tab.equals("History")||historyTab||!trackingId.isEmpty())leaveGranularPanel();else granularHost=null;++renderGeneration;cancelNavigationMotion();
         if(!navigationRender){cachedSettings=null;cachedSettingsState="";}
         else if(cachedSettings!=null&&renderedTab.equals("Settings")&&!tab.equals("Settings"))detach(cachedSettings);
         if(cachedSendChoices!=null){for(LinearLayout row:cachedSendChoices)detach(row);if(busy)cachedSendChoices=null;}
@@ -758,6 +852,7 @@ public final class MainActivity extends Activity {
             LinearLayout progressLine=new LinearLayout(this);progressLine.setGravity(android.view.Gravity.CENTER_VERTICAL);
             if(transferRunning){approvalIndicator=requestMark(32);approvalIndicator.setVisibility(View.GONE);progressLine.addView(approvalIndicator,new LinearLayout.LayoutParams(dp(32),dp(32)));}
             transferDetail=text(!saving.phase.isEmpty()?saving.phase:!previousDetail.isEmpty()?previousDetail:lastTransferPermille>0?"":"Preparing…",12,muted,false);progressLine.addView(transferDetail,new LinearLayout.LayoutParams(0,-2,1));add(card,progressLine,4);
+            if(transferRunning&&!tab.equals("History")){Button filesButton=button("File progress",false,this::openTransferDetails);filesButton.setEnabled(true);filesButton.setTextSize(12);add(card,filesButton,6);}
             LinearLayout.LayoutParams cardParams=new LinearLayout.LayoutParams(-1,-2);cardParams.setMargins(dp(12),dp(4),dp(12),dp(8));root.addView(card,cardParams);
         }
         View divider=new View(this);divider.setBackgroundColor(line);root.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
@@ -940,6 +1035,7 @@ public final class MainActivity extends Activity {
             add(selection,text(selected.size()==1?"1 file":selected.size()+" files  \u00b7  "+android.text.format.Formatter.formatFileSize(this,total),13,fg,true),0);
             for(JSONObject f:selected)add(selection,attachmentRow(f),8);
             add(body,selection,8);
+            if(!busy){Button individual=button("Send with individual controls · Preview",false,this::startGranularSend);add(body,individual,8);}
             if(!busy&&selected.size()==1&&!selected.get(0).optString("name").contains("/")){
                 if(!peer.isEmpty())add(body,button("Recoverable send",false,this::prepareRecoverySend),8);
                 add(body,button("Send to two devices",false,this::chooseTwoRecipients),8);
@@ -1093,14 +1189,50 @@ public final class MainActivity extends Activity {
     }
     private void receivePage(){
         body.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        LinearLayout c=stack();c.setGravity(android.view.Gravity.CENTER_HORIZONTAL);c.setPadding(dp(12),dp(12),dp(12),dp(16));
-        receiveOrbit=new DiscoveryOrbit(this,accent,muted,panel,sunken);receiveOrbit.setStyle(animationStyle());receiveOrbit.setShape(signalShape());receiveOrbit.setReady(true);int heroWidth=Math.min(dp(244),Math.max(dp(160),getResources().getDisplayMetrics().widthPixels-dp(72)));LinearLayout.LayoutParams heroParams=new LinearLayout.LayoutParams(heroWidth,Math.round(heroWidth*.64f));heroParams.gravity=android.view.Gravity.CENTER_HORIZONTAL;c.addView(receiveOrbit,heroParams);
-        TextView who=text(deviceName(),28,fg,true);who.setMaxLines(2);who.setEllipsize(android.text.TextUtils.TruncateAt.END);who.setTypeface(displayFont,Typeface.BOLD);who.setGravity(17);add(c,who,16);
-        receiveState=text("",14,fg,true);receiveState.setGravity(17);add(c,receiveState,10);
-        receiveHint=text("",13,muted,false);receiveHint.setGravity(17);add(c,receiveHint,10);
-        add(c,button("Receive via QR · one batch",false,()->showOwnQr(true)),20);
-        if(!busy&&!peer.isEmpty())add(c,button("Recoverable receive",false,this::prepareRecoveryReceive),8);
+        LinearLayout c=stack();c.setGravity(android.view.Gravity.CENTER_HORIZONTAL);c.setPadding(dp(12),dp(8),dp(12),dp(12));
+        int available=Math.max(dp(120),getResources().getDisplayMetrics().widthPixels-dp(72));
+        int heroWidth=Math.min(dp(218),available);
+        receiveOrbit=new DiscoveryOrbit(this,accent,muted,panel,sunken);
+        receiveOrbit.setStyle(animationStyle());receiveOrbit.setShape(signalShape());receiveOrbit.setReady(true);
+        LinearLayout.LayoutParams heroParams=new LinearLayout.LayoutParams(heroWidth,Math.round(heroWidth*.64f));
+        heroParams.gravity=android.view.Gravity.CENTER_HORIZONTAL;c.addView(receiveOrbit,heroParams);
+        TextView who=text(deviceName(),26,fg,true);who.setMaxLines(2);
+        who.setEllipsize(android.text.TextUtils.TruncateAt.END);who.setTypeface(displayFont,Typeface.BOLD);who.setGravity(17);
+        markHeading(who);add(c,who,4);
+        receiveState=text("",13,fg,true);receiveState.setGravity(17);add(c,receiveState,5);
+        add(c,homeReceiveMode(),5);
+        receiveHint=text("",12,muted,false);receiveHint.setGravity(17);add(c,receiveHint,5);
+        Button qr=button("Receive via QR",false,()->showOwnQr(true));
+        qr.setContentDescription(L("Receive via QR"));
+        qr.setCompoundDrawablesRelative(receiveQrIcon(),null,null,null);qr.setCompoundDrawablePadding(dp(8));
+        qr.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(panel,12,true),null));
+        qr.setEnabled(!busy&&!offerDialog&&!pickerOpen);
+        LinearLayout.LayoutParams actionParams=new LinearLayout.LayoutParams(Math.min(dp(256),available),-2);
+        actionParams.gravity=android.view.Gravity.CENTER_HORIZONTAL;actionParams.topMargin=dp(18);c.addView(qr,actionParams);
+        if(!busy&&!peer.isEmpty()){
+            Button recovery=button("Recoverable receive",false,this::prepareRecoveryReceive);
+            recovery.setTextColor(muted);recovery.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24808080),shape(Color.TRANSPARENT,10,false),null));
+            LinearLayout.LayoutParams secondary=new LinearLayout.LayoutParams(Math.min(dp(256),available),-2);
+            secondary.gravity=android.view.Gravity.CENTER_HORIZONTAL;secondary.topMargin=dp(3);c.addView(recovery,secondary);
+        }
         add(body,c,0);updateReceiveState();
+    }
+    private android.graphics.drawable.Drawable receiveQrIcon(){
+        android.graphics.drawable.Drawable icon=new android.graphics.drawable.Drawable(){
+            final android.graphics.Paint p=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            {p.setColor(fg);p.setStyle(android.graphics.Paint.Style.STROKE);p.setStrokeWidth(1.7f);p.setStrokeCap(android.graphics.Paint.Cap.ROUND);p.setStrokeJoin(android.graphics.Paint.Join.ROUND);}
+            @Override public void draw(android.graphics.Canvas c){
+                android.graphics.Rect b=getBounds();c.save();c.translate(b.left,b.top);c.scale(b.width()/24f,b.height()/24f);
+                c.drawRoundRect(3,3,10,10,1,1,p);c.drawRoundRect(14,3,21,10,1,1,p);c.drawRoundRect(3,14,10,21,1,1,p);
+                c.drawPoint(6.5f,6.5f,p);c.drawPoint(17.5f,6.5f,p);c.drawPoint(6.5f,17.5f,p);
+                c.drawLine(14,14,14,18,p);c.drawLine(14,18,18,18,p);c.drawLine(18,18,18,21,p);
+                c.drawLine(21,14,21,17,p);c.drawPoint(14,21,p);c.drawPoint(21,21,p);c.restore();
+            }
+            @Override public void setAlpha(int a){p.setAlpha(a);invalidateSelf();}
+            @Override public void setColorFilter(android.graphics.ColorFilter f){p.setColorFilter(f);invalidateSelf();}
+            @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
+        };
+        icon.setBounds(0,0,dp(18),dp(18));return icon;
     }
     private void prepareRecoveryReceive(){
         if(busy||offerDialog||pickerOpen||destroyed||peer.isEmpty())return;
@@ -1163,7 +1295,7 @@ public final class MainActivity extends Activity {
     private void updateReceiveState(){
         if(receiveState==null||receiveHint==null)return;
         String state=busy&&transferRunning?(receivingTransfer?"Receiving files":"Sending files"):busy?"Preparing":!visible?"Hidden from nearby devices":presenceReady?"Ready to receive":"Waiting for local network";
-        String hint=busy?"See transfer status below.":!visible?"Enable visibility in Settings to receive.":presenceReady?"Choose this device from SendNear on another phone or PC.":"Check Wi-Fi or use connection diagnostics in Settings.";
+        String hint=busy?"See transfer status below.":!visible?"Enable visibility in Settings to receive.":presenceReady?"Choose this device on the sender.":"Check Wi-Fi or use connection diagnostics in Settings.";
         if(!L(state).contentEquals(receiveState.getText()))receiveState.setText(L(state));
         if(!L(hint).contentEquals(receiveHint.getText()))receiveHint.setText(L(hint));
         receiveState.setTextColor(visible&&presenceReady?fg:muted);
@@ -1240,7 +1372,102 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams right=new LinearLayout.LayoutParams(0,-2,1);right.leftMargin=dp(8);
         tabs.addView(transfers,right);add(body,tabs,0);
     }
+    private String trackingId="";
+    private int trackingOffset;
+    private LinearLayout trackingHost,trackingRows;
+    private TextView trackingCaption,trackingNotice;
+    private Button trackingPrevious,trackingNext;
+    private int renderedTrackingOffset=-1;
+    private final LinkedHashMap<Integer,TrackingRow> trackingViews=new LinkedHashMap<>();
+    private static final class TrackingRow {
+        final TextView name,detail;
+        final ProgressBar bar;
+        TrackingRow(TextView name,TextView detail,ProgressBar bar){this.name=name;this.detail=detail;this.bar=bar;}
+    }
+    private void openFileTracking(String id){
+        if(id==null||!id.matches("[0-9a-f]{32}"))return;
+        trackingId=id;trackingOffset=0;historyTab=false;tab="History";render();
+    }
+    private void openTransferDetails(){
+        if(activeTransferId!=null){openFileTracking(activeTransferId);return;}
+        trackingId="";historyTab=false;tab="History";render();
+    }
+    private void resetTrackingRows(){
+        if(trackingRows!=null)trackingRows.removeAllViews();
+        trackingViews.clear();renderedTrackingOffset=-1;
+        if(trackingCaption!=null)trackingCaption.setText(L("Loading files…"));
+        if(trackingPrevious!=null)trackingPrevious.setEnabled(false);
+        if(trackingNext!=null)trackingNext.setEnabled(false);
+    }
+    private void drawTrackingPage(){
+        trackingHost=stack();trackingHost.setPadding(0,dp(4),0,0);
+        Button back=button("Back to transfers",false,()->{trackingId="";render();});
+        back.setEnabled(true);add(trackingHost,back,0);
+        add(trackingHost,text("File progress",20,fg,true),14);
+        trackingCaption=text("Loading files…",13,fg,true);add(trackingHost,trackingCaption,6);
+        trackingNotice=text("Individual progress · use batch controls in Transfers.",12,muted,false);add(trackingHost,trackingNotice,3);
+        LinearLayout nav=new LinearLayout(this);
+        trackingPrevious=button("Previous",false,()->{if(trackingOffset>=BatchFilePage.PAGE_SIZE){trackingOffset-=BatchFilePage.PAGE_SIZE;resetTrackingRows();nextAttemptsRefresh=0;refreshAttempts();}});
+        trackingNext=button("Next",false,()->{if(trackingNext.isEnabled()&&trackingOffset+BatchFilePage.PAGE_SIZE<BatchFilePage.MAX_FILES){trackingOffset+=BatchFilePage.PAGE_SIZE;resetTrackingRows();nextAttemptsRefresh=0;refreshAttempts();}});
+        trackingPrevious.setEnabled(false);trackingNext.setEnabled(false);
+        nav.addView(trackingPrevious,new LinearLayout.LayoutParams(0,-2,1));LinearLayout.LayoutParams right=new LinearLayout.LayoutParams(0,-2,1);right.leftMargin=dp(6);nav.addView(trackingNext,right);
+        add(trackingHost,nav,8);
+        trackingRows=stack();add(trackingHost,trackingRows,4);
+        resetTrackingRows();add(body,trackingHost,0);nextAttemptsRefresh=0;refreshAttempts();
+    }
+    private void updateTrackingPage(BatchFilePage snapshot){
+        if(snapshot.offset!=trackingOffset||trackingRows==null)return;
+        trackingCaption.setText(snapshot.total==0?L("Preparing file list"):"Files "+(snapshot.offset+1)+"–"+(snapshot.offset+snapshot.rows.size())+" of "+snapshot.total);
+        trackingNotice.setText(L("Individual progress · use batch controls in Transfers."));
+        trackingPrevious.setEnabled(snapshot.offset>0);trackingNext.setEnabled(!snapshot.rows.isEmpty()&&snapshot.offset+snapshot.rows.size()<snapshot.total);
+        int navigation=snapshot.total>BatchFilePage.PAGE_SIZE?View.VISIBLE:View.GONE;
+        trackingPrevious.setVisibility(navigation);trackingNext.setVisibility(navigation);
+        if(renderedTrackingOffset!=snapshot.offset||trackingViews.size()!=snapshot.rows.size()){
+            trackingRows.removeAllViews();trackingViews.clear();renderedTrackingOffset=snapshot.offset;
+            for(BatchFilePage.Row file:snapshot.rows){
+                LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.TOP);row.setPadding(dp(10),dp(12),dp(10),dp(12));row.setBackground(shape(panel,10,true));
+                UiGlyph glyph=new UiGlyph(this,"file",muted);row.addView(glyph,new LinearLayout.LayoutParams(dp(21),dp(24)));
+                LinearLayout copy=stack();LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,-2,1);cp.leftMargin=dp(10);row.addView(copy,cp);
+                TextView title=text("",13,fg,true);title.setMaxLines(1);title.setEllipsize(android.text.TextUtils.TruncateAt.END);add(copy,title,0);
+                TextView detail=text("",12,muted,false);add(copy,detail,3);
+                ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(1000);bar.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));bar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(accent));
+                copy.addView(bar,new LinearLayout.LayoutParams(-1,dp(5)));
+                add(trackingRows,row,6);trackingViews.put(file.index,new TrackingRow(title,detail,bar));
+            }
+        }
+        for(BatchFilePage.Row file:snapshot.rows){
+            TrackingRow row=trackingViews.get(file.index);if(row==null)continue;
+            if(!file.name.contentEquals(row.name.getText()))row.name.setText(file.name);row.name.setContentDescription(file.name);
+            long amount=file.state.equals("verifying")?file.verified:file.payload;
+            String detail=L(file.status())+" · "+android.text.format.Formatter.formatFileSize(this,amount)+" / "+android.text.format.Formatter.formatFileSize(this,file.size);
+            if(file.state.equals("transferring")||file.state.equals("verifying"))detail+=" · "+file.progress()/10+"%";
+            if(!detail.contentEquals(row.detail.getText()))row.detail.setText(detail);
+            row.bar.setIndeterminate(file.state.equals("awaiting_verification"));row.bar.setProgress(file.progress());row.bar.setContentDescription(file.name+" "+detail);
+        }
+    }
+    private void refreshTracking(){
+        final LinearLayout host=trackingHost;final String id=trackingId;final int offset=trackingOffset;
+        if(host==null||id.isEmpty()||historyTab||!tab.equals("History")||!foreground||attemptsLoading||android.os.SystemClock.uptimeMillis()<nextAttemptsRefresh)return;
+        attemptsLoading=true;nextAttemptsRefresh=android.os.SystemClock.uptimeMillis()+500;
+        historyWorker.execute(()->{
+            BatchFilePage snapshot=null;boolean active=false;
+            try{
+                JSONArray attempts=request(obj("transfer_active_list")).getJSONArray("transfers");
+                for(int i=0;i<attempts.length();i++){JSONObject row=attempts.getJSONObject(i);if(id.equals(row.optString("id"))){active=true;break;}}
+                if(active)snapshot=BatchFilePage.read(q->request(q),id,offset);
+            }catch(Exception|LinkageError ex){android.util.Log.w("SendNear","File telemetry unavailable",ex);}
+            final BatchFilePage result=snapshot;final boolean exists=active;
+            runOnUiThread(()->{
+                attemptsLoading=false;
+                if(destroyed||!foreground||historyTab||!tab.equals("History")||trackingHost!=host||!trackingId.equals(id)||trackingOffset!=offset)return;
+                if(result!=null){updateTrackingPage(result);return;}
+                resetTrackingRows();trackingCaption.setText(L(exists?"File progress unavailable":"Transfer no longer active"));
+                trackingNotice.setText(L(exists?"Refreshing automatically.":"Return to Transfers to review the outcome."));
+            });
+        });
+    }
     private void refreshAttempts(){
+        if(!trackingId.isEmpty()&&trackingHost!=null&&!historyTab&&tab.equals("History")){refreshTracking();return;}
         final LinearLayout host=attemptHost;
         if(host==null||historyTab||!tab.equals("History")||!foreground||attemptsLoading||android.os.SystemClock.uptimeMillis()<nextAttemptsRefresh)return;
         attemptsLoading=true;nextAttemptsRefresh=android.os.SystemClock.uptimeMillis()+1000;
@@ -1279,6 +1506,7 @@ public final class MainActivity extends Activity {
                             ProgressBar p=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);p.setMax(100);p.setProgress((int)Math.min(99,100.0*done/total));
                             p.setIndeterminate(phase!=3&&phase!=5);p.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));add(card,p,8);}
                         add(card,text("Transfer "+shortId,12,muted,false),6);
+                        if(row.optBoolean("file_tracking_available")){Button viewFiles=button("View files ("+row.optLong("file_count")+")",false,()->openFileTracking(id));viewFiles.setEnabled(true);add(card,viewFiles,8);}
                         if(row.optBoolean("can_pause")){
                             Button pause=button("Pause transfer",false,()->{
                                 historyWorker.execute(()->{try{JSONObject q=obj("transfer_pause");q.put("id",id);boolean accepted=request(q).optBoolean("pause_requested");runOnUiThread(()->{message=accepted?"Pause requested":"Transfer can no longer pause";updateStatus();});}
@@ -1301,9 +1529,190 @@ public final class MainActivity extends Activity {
             });
         });
     }
+    private LinearLayout granularHost,granularOffers,granularRows;
+    private TextView granularNote;
+    private Button granularToggle,granularPrev,granularNext;
+    private boolean granularEnabled,granularPolling,granularWorking,granularToggleBusy,granularReviewing;
+    private int granularOffset,granularTotal;
+    private long granularNextPoll;
+    private String granularId="",granularOfferSignature="",granularSavedId="";
+    private final Set<Integer> granularSaved=new HashSet<>();
+    private final ExecutorService granularWorker=Executors.newSingleThreadExecutor();
+    private final LinkedHashMap<Integer,GranularRow> granularItems=new LinkedHashMap<>();
+    private static final class GranularRow{
+        TextView name,detail;ProgressBar bar;Button pause,cancel;JSONObject data;boolean pending;
+    }
+    private void drawGranularPanel(){
+        granularHost=box();add(granularHost,text("Individual transfers · Preview",17,fg,true),0);
+        add(granularHost,text("Independent controls. Completed receives are saved to your configured destination when possible.",12,muted,false),5);
+        granularToggle=button(granularEnabled?"Stop accepting":"Enable manifest review",false,()->setGranularAvailability(!granularEnabled));
+        granularToggle.setEnabled(!busy&&!granularToggleBusy&&visible&&presenceReady);add(granularHost,granularToggle,8);
+        granularNote=text("Review incoming files here.",12,muted,false);add(granularHost,granularNote,6);
+        granularOffers=stack();granularOfferSignature="";add(granularHost,granularOffers,4);
+        LinearLayout nav=new LinearLayout(this);
+        granularPrev=button("Previous",false,()->{granularOffset=Math.max(0,granularOffset-16);granularNextPoll=0;refreshGranular();});
+        granularNext=button("Next",false,()->{if(granularOffset+16<granularTotal)granularOffset+=16;granularNextPoll=0;refreshGranular();});
+        granularPrev.setEnabled(false);granularNext.setEnabled(false);
+        nav.addView(granularPrev,new LinearLayout.LayoutParams(0,-2,1));LinearLayout.LayoutParams right=new LinearLayout.LayoutParams(0,-2,1);right.leftMargin=dp(6);nav.addView(granularNext,right);add(granularHost,nav,4);
+        granularRows=stack();granularItems.clear();add(granularHost,granularRows,4);
+        add(body,granularHost,10);granularNextPoll=0;refreshGranular();
+    }
+    private void setGranularAvailability(boolean enabled){
+        if(granularWorker.isShutdown())return;
+        if(enabled&&granularToggleBusy)return;
+        granularToggleBusy=true;if(granularToggle!=null)granularToggle.setEnabled(false);
+        granularWorker.execute(()->{
+            String error="";boolean ok=false;
+            try{request(obj(enabled?"granular_enable":"granular_disable"));ok=true;}
+            catch(Exception|LinkageError ex){error=ex.getMessage();}
+            final boolean success=ok;final String failure=error;
+            runOnUiThread(()->{
+                granularToggleBusy=false;if(success)granularEnabled=enabled;
+                if(destroyed)return;
+                if(!success){message=failure;updateStatus();}
+                if(enabled&&success&&(!foreground||!tab.equals("History")||historyTab||!visible)){setGranularAvailability(false);return;}
+                granularNextPoll=0;refreshGranular();
+            });
+        });
+    }
+    private void leaveGranularPanel(){
+        granularHost=null;granularItems.clear();
+        if(granularEnabled||granularToggleBusy)setGranularAvailability(false);
+    }
+    private void refreshGranular(){
+        final LinearLayout host=granularHost;
+        if(host==null||!foreground||!tab.equals("History")||historyTab||granularPolling||granularWorker.isShutdown()||android.os.SystemClock.uptimeMillis()<granularNextPoll)return;
+        if(!visible&&granularEnabled&&!granularToggleBusy){setGranularAvailability(false);return;}
+        granularPolling=true;granularNextPoll=android.os.SystemClock.uptimeMillis()+900;
+        final int offset=granularOffset;
+        granularWorker.execute(()->{
+            JSONObject pending=null,view=null;int used=offset;
+            try{
+                pending=request(obj("granular_pending"));
+                try{view=request(obj("granular_view").put("offset",used));}
+                catch(Exception ex){if(used==0)throw ex;used=0;view=request(obj("granular_view").put("offset",used));}
+            }catch(Exception|LinkageError ex){android.util.Log.w("SendNear","Individual transfer status unavailable",ex);}
+            final JSONObject p=pending,v=view;final int pageOffset=used;
+            runOnUiThread(()->{
+                granularPolling=false;if(destroyed||!foreground||host!=granularHost||!tab.equals("History")||historyTab)return;
+                if(p==null||v==null){granularNote.setText(L("Individual transfer status unavailable. Refreshing automatically."));for(GranularRow row:granularItems.values()){row.pause.setEnabled(false);row.cancel.setEnabled(false);}return;}
+                granularOffset=pageOffset;granularEnabled=p.optBoolean("enabled");
+                granularToggle.setText(L(granularEnabled?"Stop accepting":"Enable manifest review"));granularToggle.setEnabled(!busy&&!granularToggleBusy&&visible&&presenceReady);
+                JSONArray offers=p.optJSONArray("offers");if(offers==null)offers=new JSONArray();
+                String signature=offers.toString()+"|"+busy;
+                if(!signature.equals(granularOfferSignature)){
+                    granularOfferSignature=signature;granularOffers.removeAllViews();
+                    for(int i=0;i<offers.length();i++){JSONObject item=offers.optJSONObject(i);if(item==null)continue;JSONArray list=item.optJSONArray("files");
+                        Button review=button("Review "+item.optString("name")+" · "+(list==null?0:list.length())+" files",false,()->reviewGranular(item));review.setEnabled(!busy&&!granularReviewing);add(granularOffers,review,5);}
+                }
+                updateGranularRows(v);
+            });
+        });
+    }
+    private void updateGranularRows(JSONObject view){
+        String id=view.optString("id","");if(view.isNull("id"))id="";
+        JSONArray rows=view.optJSONArray("files");if(rows==null)rows=new JSONArray();int start=view.optInt("offset");
+        granularTotal=view.optInt("total");boolean active=view.optBoolean("active");
+        granularNote.setText(L(id.isEmpty()?(granularWorking?"Preparing individual transfer…":granularEnabled?"Waiting for manifest review.":"Enable review to receive individual transfers."):(active?"Live · ":"Last batch · ")+(view.optString("direction").equals("send")?"Sending":"Receiving")+(view.optBoolean("failed")?" · Interrupted; recovery review required":"")+" · "+granularTotal+" files"));
+        granularPrev.setEnabled(start>0);granularNext.setEnabled(start+rows.length()<granularTotal);int nav=granularTotal>16?View.VISIBLE:View.GONE;granularPrev.setVisibility(nav);granularNext.setVisibility(nav);
+        boolean rebuild=!id.equals(granularId)||granularItems.size()!=rows.length();
+        for(int i=0;i<rows.length();i++){JSONObject f=rows.optJSONObject(i);if(f==null||!granularItems.containsKey(f.optInt("index")))rebuild=true;}
+        if(rebuild){
+            granularId=id;granularRows.removeAllViews();granularItems.clear();
+            for(int i=0;i<rows.length();i++){
+                JSONObject f=rows.optJSONObject(i);if(f==null)continue;int index=f.optInt("index");
+                LinearLayout card=stack();card.setPadding(dp(10),dp(10),dp(10),dp(10));card.setBackground(shape(panel,10,true));
+                GranularRow row=new GranularRow();row.name=text("",14,fg,true);row.name.setMaxLines(1);row.name.setEllipsize(android.text.TextUtils.TruncateAt.END);add(card,row.name,0);
+                row.detail=text("",12,muted,false);add(card,row.detail,3);
+                row.bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);row.bar.setMax(1000);row.bar.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));row.bar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(accent));card.addView(row.bar,new LinearLayout.LayoutParams(-1,dp(5)));
+                LinearLayout actions=new LinearLayout(this);
+                row.pause=button("Pause",false,()->granularAction(row,row.data!=null&&row.data.optBoolean("resume")?"resume":"pause"));
+                row.cancel=button("Cancel",false,()->granularAction(row,"cancel"));
+                actions.addView(row.pause,new LinearLayout.LayoutParams(0,-2,1));LinearLayout.LayoutParams margin=new LinearLayout.LayoutParams(0,-2,1);margin.leftMargin=dp(6);actions.addView(row.cancel,margin);add(card,actions,5);
+                add(granularRows,card,6);granularItems.put(index,row);
+            }
+        }
+        for(int i=0;i<rows.length();i++){
+            JSONObject f=rows.optJSONObject(i);if(f==null)continue;GranularRow row=granularItems.get(f.optInt("index"));if(row==null)continue;row.data=f;
+            String name=f.optString("name"),state=f.optString("state"),label=state.replace('_',' ');if(!label.isEmpty())label=Character.toUpperCase(label.charAt(0))+label.substring(1);
+            switch(state){case "private_verified":label=id.equals(granularSavedId)&&granularSaved.contains(f.optInt("index"))?"Saved to phone":view.optString("direction").equals("send")?"Verified by receiver":"Verified · private inbox";break;case "awaiting_status":label="Awaiting status";break;case "pause_requested":label="Pausing…";break;case "cancel_requested":label="Cancelling…";break;case "publication_unknown":label="Publication needs review";break;}
+            long size=f.optLong("size"),durable=f.optLong("durable");
+            row.name.setText(name);row.name.setContentDescription(name);
+            row.detail.setText(L(label)+" · "+android.text.format.Formatter.formatFileSize(this,durable)+" / "+android.text.format.Formatter.formatFileSize(this,size));
+            row.bar.setIndeterminate(state.equals("verifying")||state.equals("publishing"));row.bar.setProgress(state.equals("private_verified")?1000:size==0?0:(int)Math.min(990,1000.0*durable/size));
+            boolean pause=f.optBoolean("pause"),resume=f.optBoolean("resume"),cancel=f.optBoolean("cancel");
+            row.pause.setText(L(resume?"Resume":"Pause"));row.pause.setVisibility(active&&(pause||resume)?View.VISIBLE:View.GONE);row.cancel.setVisibility(active&&cancel?View.VISIBLE:View.GONE);
+            row.pause.setEnabled(!row.pending&&(pause||resume));row.cancel.setEnabled(!row.pending&&cancel);row.pause.setContentDescription(L(resume?"Resume":"Pause")+" "+name);row.cancel.setContentDescription(L("Cancel")+" "+name);
+        }
+    }
+    private void granularAction(GranularRow row,String action){
+        if(row.pending||row.data==null||granularId.isEmpty()||granularWorker.isShutdown())return;
+        final JSONObject req=obj("granular_action");try{req.put("id",granularId).put("index",row.data.getInt("index")).put("generation",row.data.getLong("generation")).put("revision",row.data.getLong("revision")).put("action",action);}
+        catch(Exception ex){message="Invalid file control";updateStatus();return;}
+        row.pending=true;row.pause.setEnabled(false);row.cancel.setEnabled(false);
+        granularWorker.execute(()->{
+            String error="";try{request(req);}catch(Exception|LinkageError ex){error=ex.getMessage();}
+            final String failure=error;runOnUiThread(()->{row.pending=false;if(destroyed)return;if(!failure.isEmpty()){message=failure;updateStatus();}granularNextPoll=0;refreshGranular();});
+        });
+    }
+    private void reviewGranular(JSONObject item){
+        if(busy||granularReviewing||!granularEnabled)return;
+        granularReviewing=true;offerDialog=true;
+        LinearLayout list=stack();add(list,text("Verify sender identity and every file before approval.",13,fg,false),0);
+        add(list,text(item.optString("sender"),12,muted,false),5);add(list,text("Security code: "+item.optString("code"),14,fg,true),5);
+        JSONArray files=item.optJSONArray("files");if(files!=null)for(int i=0;i<files.length();i++){JSONObject f=files.optJSONObject(i);if(f!=null)add(list,text(f.optString("name")+" · "+android.text.format.Formatter.formatFileSize(this,f.optLong("size")),13,fg,false),5);}
+        add(list,text("Approve to receive and save completed files to your configured destination. Files that cannot be saved remain private.",12,muted,false),6);
+        ScrollView scroll=new ScrollView(this);scroll.addView(list);scroll.setFillViewport(false);
+        final int[] answer={0};
+        new NearPanel().setTitle("Review incoming files").setView(scroll).setPositiveButton("Approve",(d,i)->answer[0]=1).setNegativeButton("Decline",(d,i)->answer[0]=2).setNeutralButton("Back",null).setOnDismissListener(d->{
+            granularReviewing=false;offerDialog=false;
+            if(answer[0]==0||destroyed||!foreground)return;
+            JSONObject req=obj(answer[0]==1?"granular_accept":"granular_decline");
+            try{req.put("session",item.getString("session")).put("review",item.getString("review"));}catch(Exception ex){message="Invalid review";updateStatus();return;}
+            if(answer[0]==1)runGranularReceive(req);
+            else if(!granularWorker.isShutdown())granularWorker.execute(()->{try{request(req);}catch(Exception ex){android.util.Log.w("SendNear","Offer decline failed",ex);}runOnUiThread(()->{granularNextPoll=0;refreshGranular();});});
+        }).show();
+    }
+    private void startGranularSend(){
+        if(busy||offerDialog||pickerOpen||destroyed||selected.isEmpty())return;
+        JSONObject device=destination();
+        if(device==null||!device.optBoolean("control")){message="Select a compatible nearby device first.";updateStatus();return;}
+        final ArrayList<JSONObject> selection=new ArrayList<>(selected);
+        for(JSONObject f:selection){String name=f.optString("name");if(name.startsWith(".")||name.contains("/")||name.contains("\\")){message="Individual transfers currently support flat file selections only.";updateStatus();return;}}
+        granularWorking=true;busy=true;receivingTransfer=false;transferPeer=device.optString("name");beginTransfer();granularOffset=0;tab="History";historyTab=false;trackingId="";message="Preparing selected files…";render();
+        worker.execute(()->{
+            String result;
+            try{
+                String route=verifiedSendRoute(device);
+                try(GranularSources sources=GranularSources.prepare(this,appRoot,selection)){
+                    JSONObject req=obj("granular_send").put("card",device.getString("card")).put("address",route).put("name",deviceName()).put("files",sources.files());
+                    JSONObject done=request(req);
+                    int completed=done.getInt("completed");
+                    if(completed==selection.size())clearSentSelection();
+                    result=completed+" of "+selection.size()+" files verified in receiver's private inbox.";
+                }
+            }catch(Exception|LinkageError ex){result=ex.getMessage()==null?"Individual send failed.":ex.getMessage();}
+            final String outcome=result;runOnUiThread(()->{granularWorking=false;busy=false;endTransfer();if(destroyed)return;message=outcome;granularNextPoll=0;render();});
+        });
+    }
+    private void runGranularReceive(JSONObject req){
+        if(busy||granularWorking)return;granularWorking=true;busy=true;receivingTransfer=true;transferPeer="Individual transfer";beginTransfer();granularOffset=0;tab="History";historyTab=false;trackingId="";render();
+        worker.execute(()->{
+            String result;String savedId="";Set<Integer> saved=new HashSet<>();
+            try{
+                JSONObject done=request(req);int count=done.getInt("completed");savedId=done.getString("id");
+                try{saved=sharedInbox.publishGranular(done,(phase,completed,total)->{saving=new SavingProgress(phase,completed,total);});}
+                catch(Exception publication){android.util.Log.w("SendNear","Verified batch requires manual publication",publication);}
+                result=saved.size()+" of "+count+" verified files saved to phone."+(saved.size()!=count?" Open History to save remaining private files.":"");
+            }catch(Exception|LinkageError ex){result=ex.getMessage()==null?"Individual receive failed.":ex.getMessage();}
+            final String outcome=result,finishedId=savedId;final Set<Integer> published=saved;
+            runOnUiThread(()->{granularSavedId=finishedId;granularSaved.clear();granularSaved.addAll(published);granularWorking=false;busy=false;endTransfer();if(destroyed)return;message=outcome;granularNextPoll=0;render();});
+        });
+    }
     private void historyPage(){
-        attemptHost=null;
-        if(!historyTab){activityTabs();attemptHost=stack();attemptSignature="";nextAttemptsRefresh=0;add(body,attemptHost,8);add(attemptHost,text("Loading transfer records…",13,muted,false),8);refreshAttempts();return;}
+        attemptHost=null;trackingHost=null;
+        if(!historyTab&&!trackingId.isEmpty()){drawTrackingPage();return;}
+        if(!historyTab){activityTabs();drawGranularPanel();attemptHost=stack();attemptSignature="";nextAttemptsRefresh=0;add(body,attemptHost,8);add(attemptHost,text("Loading transfer records…",13,muted,false),8);refreshAttempts();return;}
         LinearLayout target=body;
         if(!historyLoading){historyLoading=true;historyWorker.execute(()->{
             ArrayList<JSONObject> rows=sharedInbox.history();ArrayList<File> pending=sharedInbox.pendingFiles();
@@ -1643,7 +2052,7 @@ public final class MainActivity extends Activity {
         for(int i=0;i<clip.getItemCount();i++){ClipData.Item item=clip.getItemAt(i);if(item.getUri()!=null)uris.add(item.getUri());else if(item.getText()!=null){if(value.length()>0)value.append("\n");value.append(item.getText());}}
         if(!uris.isEmpty()&&value.length()>0){message="Clipboard contains mixed items; use Files or Text";render();return;}
         if(!uris.isEmpty()){perform(()->commitExtras(SelectionImport.stage(this,uris,selected.size(),selectedBytes())));return;}
-        final String v=value.toString();perform(()->{byte[] data=v.getBytes(java.nio.charset.StandardCharsets.UTF_8);if(data.length==0||data.length>1024*1024||selected.size()>=32)throw new IOException("Paste text up to 1 MiB, maximum 32 files");File f=File.createTempFile("text-",".txt",getCacheDir());try{try(FileOutputStream out=new FileOutputStream(f)){out.write(data);}ArrayList<JSONObject> added=new ArrayList<>();added.add(new JSONObject().put("path",f.getAbsolutePath()).put("name","Text-"+System.currentTimeMillis()+".txt"));return commitExtras(added);}catch(Exception e){f.delete();throw e;}});
+        final String v=value.toString();perform(()->{byte[] data=v.getBytes(java.nio.charset.StandardCharsets.UTF_8);if(data.length==0||data.length>1024*1024||selected.size()>=128)throw new IOException("Paste text up to 1 MiB, maximum 128 files");File f=File.createTempFile("text-",".txt",getCacheDir());try{try(FileOutputStream out=new FileOutputStream(f)){out.write(data);}ArrayList<JSONObject> added=new ArrayList<>();added.add(new JSONObject().put("path",f.getAbsolutePath()).put("name","Text-"+System.currentTimeMillis()+".txt"));return commitExtras(added);}catch(Exception e){f.delete();throw e;}});
     }
     private void showApps(){
         if(busy||pickerOpen||offerDialog)return;offerDialog=true;
@@ -1659,17 +2068,17 @@ public final class MainActivity extends Activity {
                 LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);row.setPadding(0,dp(6),0,dp(6));
                 ImageView icon=new ImageView(this);try{icon.setImageDrawable(getPackageManager().getApplicationIcon(app.id));}catch(Exception ignored){}row.addView(icon,new LinearLayout.LayoutParams(dp(42),dp(42)));
                 LinearLayout labels=stack();LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.leftMargin=dp(10);row.addView(labels,lp);add(labels,text(app.label,14,fg,true),0);add(labels,text(android.text.format.Formatter.formatFileSize(this,app.size)+" · "+app.version+(app.split?" · Split bundle":""),11,muted,false),3);TextView id=text(app.id,10,muted,false);id.setMaxLines(1);id.setEllipsize(android.text.TextUtils.TruncateAt.END);add(labels,id,2);
-                CheckBox check=new CheckBox(this);check.setButtonTintList(android.content.res.ColorStateList.valueOf(accent));check.setContentDescription("Select "+app.label);check.setChecked(chosen.containsKey(app.id));row.addView(check);check.setOnCheckedChangeListener((v,on)->{if(on&&chosen.size()+selected.size()>=32){check.setChecked(false);return;}if(on)chosen.put(app.id,app);else chosen.remove(app.id);count.setText(chosen.size()+" selected");});row.setOnClickListener(v->check.setChecked(!check.isChecked()));add(rows,row,1);
+                CheckBox check=new CheckBox(this);check.setButtonTintList(android.content.res.ColorStateList.valueOf(accent));check.setContentDescription("Select "+app.label);check.setChecked(chosen.containsKey(app.id));row.addView(check);check.setOnCheckedChangeListener((v,on)->{if(on&&chosen.size()+selected.size()>=128){check.setChecked(false);return;}if(on)chosen.put(app.id,app);else chosen.remove(app.id);count.setText(chosen.size()+" selected");});row.setOnClickListener(v->check.setChecked(!check.isChecked()));add(rows,row,1);
             }count.setText(matches+" apps · "+chosen.size()+" selected");
         };
         search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int b,int c){update.run();}public void afterTextChanged(android.text.Editable e){}});
         update.run();new NearPanel().setTitle("Apps").setView(content).setNegativeButton("Cancel",null).setPositiveButton("Add selected",(d,w)->confirmed[0]=true).setOnDismissListener(d->finishDialog(()->{if(confirmed[0]&&!chosen.isEmpty())perform(()->commitExtras(SelectionExtras.stageApps(this,new ArrayList<>(chosen.values()),selected.size(),selectedBytes())));})).show();
     }
     private void pickMedia(){
-        if(busy||pickerOpen)return;if(selected.size()>=32){message="Maximum 32 files";render();return;}
+        if(busy||pickerOpen)return;if(selected.size()>=128){message="Maximum 128 files";render();return;}
         if(android.os.Build.VERSION.SDK_INT>=33){
             Intent intent=new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES);
-            int count=Math.min(32-selected.size(),android.provider.MediaStore.getPickImagesMaxLimit());
+            int count=Math.min(128-selected.size(),android.provider.MediaStore.getPickImagesMaxLimit());
             if(count>1)intent.putExtra(android.provider.MediaStore.EXTRA_PICK_IMAGES_MAX,count);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             pickerOpen=true;saveForm();try{startActivityForResult(intent,1);return;}catch(android.content.ActivityNotFoundException|SecurityException e){pickerOpen=false;}
@@ -1677,7 +2086,7 @@ public final class MainActivity extends Activity {
         pick("image/*","video/*");
     }
     private void pick(String... types){if(busy||pickerOpen)return;pickerOpen=true;saveForm();Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType(types.length==1?types[0]:"*/*");if(types.length>1)i.putExtra(Intent.EXTRA_MIME_TYPES,types);i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);try{startActivityForResult(i,1);}catch(Exception e){pickerOpen=false;message="Cannot open file picker: "+e.getMessage();render();}}
-    private void addText(){if(busy||pickerOpen||offerDialog)return;offerDialog=true;EditText t=new EditText(this);t.setHint("Text or link");t.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);LinearLayout input=stack();input.setPadding(dp(16),dp(4),dp(16),0);add(input,t,0);add(input,button("Paste clipboard",false,()->{try{ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);ClipData data=cm==null?null:cm.getPrimaryClip();CharSequence value=data==null||data.getItemCount()==0?null:data.getItemAt(0).getText();if(value==null){t.setError("Clipboard does not contain text");return;}if(value.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length>1024*1024){t.setError("Clipboard text exceeds 1 MiB");return;}t.setText(value);}catch(Exception e){t.setError("Clipboard unavailable");}}),4);new NearPanel().setTitle("Add text").setView(input).setNegativeButton("Cancel",null).setPositiveButton("Add",(a,b)->{String s=t.getText().toString();perform(()->{if(selected.size()>=32)throw new IOException("Maximum 32 files");if(s.isEmpty()||s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>1024*1024)throw new IOException("Enter text up to 1 MiB");File f=File.createTempFile("text-",".txt",getCacheDir());try(FileOutputStream out=new FileOutputStream(f)){out.write(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));}JSONObject j=new JSONObject();j.put("path",f.getAbsolutePath());j.put("name","Text-"+System.currentTimeMillis()+".txt");selected.add(j);persistSelection();return "Text added";});}).setOnDismissListener(d->finishDialog(null)).show();}
+    private void addText(){if(busy||pickerOpen||offerDialog)return;offerDialog=true;EditText t=new EditText(this);t.setHint("Text or link");t.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);LinearLayout input=stack();input.setPadding(dp(16),dp(4),dp(16),0);add(input,t,0);add(input,button("Paste clipboard",false,()->{try{ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);ClipData data=cm==null?null:cm.getPrimaryClip();CharSequence value=data==null||data.getItemCount()==0?null:data.getItemAt(0).getText();if(value==null){t.setError("Clipboard does not contain text");return;}if(value.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length>1024*1024){t.setError("Clipboard text exceeds 1 MiB");return;}t.setText(value);}catch(Exception e){t.setError("Clipboard unavailable");}}),4);new NearPanel().setTitle("Add text").setView(input).setNegativeButton("Cancel",null).setPositiveButton("Add",(a,b)->{String s=t.getText().toString();perform(()->{if(selected.size()>=128)throw new IOException("Maximum 128 files");if(s.isEmpty()||s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>1024*1024)throw new IOException("Enter text up to 1 MiB");File f=File.createTempFile("text-",".txt",getCacheDir());try(FileOutputStream out=new FileOutputStream(f)){out.write(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));}JSONObject j=new JSONObject();j.put("path",f.getAbsolutePath());j.put("name","Text-"+System.currentTimeMillis()+".txt");selected.add(j);persistSelection();return "Text added";});}).setOnDismissListener(d->finishDialog(null)).show();}
     private String name(Uri uri){try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst()&&!c.isNull(0))return c.getString(0);}catch(Exception ignored){}return "File-"+System.currentTimeMillis();}
     @Override protected void onActivityResult(int code,int result,Intent data){super.onActivityResult(code,result,data);pickerOpen=false;
         if(code==6){AccentEditor editor=activeAccentEditor;if(editor!=null&&result==RESULT_OK&&data!=null&&data.getData()!=null){
@@ -1691,7 +2100,7 @@ public final class MainActivity extends Activity {
         }return;}
         if(result!=RESULT_OK||data==null){refreshNearby(true);return;}
         if(code==5&&data.getData()!=null){try{sharedInbox.setDestination(data.getData(),data.getFlags());message="Receive folder updated";}catch(Exception ex){message="Receive folder: "+ex.getMessage();}render();return;}
-        if(code==4&&data.getData()!=null){Uri tree=data.getData();queuePicker(()->{if(selected.size()>=32)throw new IOException("Maximum 32 files");int[] skipped={0};String selectionResult=commitExtras(SelectionImport.folderReferences(this,tree,selected.size(),selectedBytes(),skipped));return selectionResult+(skipped[0]>0?" · "+skipped[0]+" hidden or temporary entries skipped":"");});return;}
+        if(code==4&&data.getData()!=null){Uri tree=data.getData();queuePicker(()->{if(selected.size()>=128)throw new IOException("Maximum 128 files");int[] skipped={0};String selectionResult=commitExtras(SelectionImport.folderReferences(this,tree,selected.size(),selectedBytes(),skipped));return selectionResult+(skipped[0]>0?" · "+skipped[0]+" hidden or temporary entries skipped":"");});return;}
         if(code==3){
               try{JSONObject device=new JSONObject(data.getStringExtra("device"));tab="Send";render();acceptQrDevice(device);updateStatus();populateDevices();refreshNearby(false);}
               catch(Exception ex){message="Invalid connection response";render();}return;
@@ -1702,6 +2111,6 @@ public final class MainActivity extends Activity {
         });}
         if(code==2&&export!=null&&data.getData()!=null){File source=export;Uri target=data.getData();queuePicker(()->{try(InputStream in=new FileInputStream(source);OutputStream out=getContentResolver().openOutputStream(target,"w")){if(out==null)throw new IOException("Cannot open destination");byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}return "Copy saved";});}
     }
-    private void transfer(boolean send){saveForm();boolean manual=advanced;String target=endpoint;boolean isListener=listener;if(manual&&target.isEmpty()){message="Enter an address or choose an automatic connection.";render();return;}Runnable start=()->perform(()->{JSONObject j=obj(send?"send":"receive");String dest=target;boolean host=isListener;if(!manual){host=!send;if(host){JSONArray a=request(obj("local_addresses")).getJSONArray("addresses");if(a.length()!=1)throw new IOException("Choose a local address in Connection options.");dest=a.getString(0)+":45842";}else{JSONObject q=obj("discover");q.put("role","send");JSONArray a=request(q).getJSONArray("addresses");if(a.length()==0)throw new IOException("Start receiving on your trusted device, then try again.");dest=a.getString(0);}}j.put("address",dest);j.put("listen",host);ArrayList<File> temporary=new ArrayList<>();ArrayList<android.os.ParcelFileDescriptor> handles=new ArrayList<>();try{if(send)j.put("files",transferSelection(temporary,handles));JSONObject r=request(j);if(send)clearSentSelection();return r.optString("message")+" · "+r.optInt("count")+" files";}finally{closeTransferSources(temporary,handles);}});if(send)start.run();else new NearPanel().setTitle("Receive from trusted device?").setMessage("Accept one batch of up to 32 files from your paired device. Files remain private until you save a copy.").setNegativeButton("Cancel",null).setPositiveButton("Receive",(a,b)->start.run()).show();}
-    @Override protected void onDestroy(){if(pendingRecoverySource!=null){pendingRecoverySource.close();pendingRecoverySource=null;}cancelNavigationMotion();cachedSettings=null;cachedSendChoices=null;thumbnailCache.evictAll();destroyed=true;foreground=false;stopVisibility();visibilityWorker.shutdown();inboxWorker.shutdownNow();discoveryWorker.shutdownNow();legacyOfferWorker.shutdownNow();probeWorker.shutdownNow();historyWorker.shutdownNow();previews.shutdownNow();super.onDestroy();}
+    private void transfer(boolean send){saveForm();boolean manual=advanced;String target=endpoint;boolean isListener=listener;if(manual&&target.isEmpty()){message="Enter an address or choose an automatic connection.";render();return;}Runnable start=()->perform(()->{JSONObject j=obj(send?"send":"receive");String dest=target;boolean host=isListener;if(!manual){host=!send;if(host){JSONArray a=request(obj("local_addresses")).getJSONArray("addresses");if(a.length()!=1)throw new IOException("Choose a local address in Connection options.");dest=a.getString(0)+":45842";}else{JSONObject q=obj("discover");q.put("role","send");JSONArray a=request(q).getJSONArray("addresses");if(a.length()==0)throw new IOException("Start receiving on your trusted device, then try again.");dest=a.getString(0);}}j.put("address",dest);j.put("listen",host);ArrayList<File> temporary=new ArrayList<>();ArrayList<android.os.ParcelFileDescriptor> handles=new ArrayList<>();try{if(send)j.put("files",transferSelection(temporary,handles));JSONObject r=request(j);if(send)clearSentSelection();return r.optString("message")+" · "+r.optInt("count")+" files";}finally{closeTransferSources(temporary,handles);}});if(send)start.run();else new NearPanel().setTitle("Receive from trusted device?").setMessage("Accept one batch of up to 128 files from your paired device. Files remain private until you save a copy.").setNegativeButton("Cancel",null).setPositiveButton("Receive",(a,b)->start.run()).show();}
+    @Override protected void onDestroy(){if(pendingRecoverySource!=null){pendingRecoverySource.close();pendingRecoverySource=null;}cancelNavigationMotion();cachedSettings=null;cachedSendChoices=null;thumbnailCache.evictAll();destroyed=true;foreground=false;stopVisibility();visibilityWorker.shutdown();inboxWorker.shutdownNow();discoveryWorker.shutdownNow();legacyOfferWorker.shutdownNow();probeWorker.shutdownNow();historyWorker.shutdownNow();previews.shutdownNow();if(!granularWorker.isShutdown()){granularWorker.execute(()->{try{request(obj("granular_disable"));}catch(Exception ex){android.util.Log.w("SendNear","Disable granular review failed",ex);}});granularWorker.shutdown();}super.onDestroy();}
 }

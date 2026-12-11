@@ -3,7 +3,7 @@ use crate::domain::manifest::{Manifest, ManifestEntry};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-const MAX_FRAME: usize = 32_768;
+const MAX_FRAME: usize = 131_072;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -13,7 +13,7 @@ struct WireEntry {
     hash: String,
 }
 
-fn decode(bytes: &[u8]) -> crate::Result<Manifest> {
+pub(crate) fn decode(bytes: &[u8]) -> crate::Result<Manifest> {
     if bytes.is_empty() || bytes.len() > MAX_FRAME {
         return Err("invalid manifest size".into());
     }
@@ -34,7 +34,7 @@ fn decode(bytes: &[u8]) -> crate::Result<Manifest> {
     Ok(Manifest::new(files)?)
 }
 
-fn encode(manifest: &Manifest) -> crate::Result<Vec<u8>> {
+pub(crate) fn encode(manifest: &Manifest) -> crate::Result<Vec<u8>> {
     let wire: Vec<WireEntry> = manifest
         .files()
         .iter()
@@ -115,6 +115,21 @@ mod tests {
         oversized = vec![0, 0, 0, 5, b'['];
         let mut reader = oversized.as_slice();
         assert!(read(&mut reader).await.is_err());
+    }
+
+    #[test]
+    fn larger_batch_roundtrip_and_count_ceiling() {
+        let count = crate::domain::manifest::MAX_FILES;
+        let files = (0..count).map(|i| ManifestEntry {
+            name: format!("folder-{i:03}/file-{i:03}.bin"),
+            size: 1024,
+            hash: [7; 32],
+        }).collect::<Vec<_>>();
+        let manifest = Manifest::new(files.clone()).unwrap();
+        assert_eq!(decode(&encode(&manifest).unwrap()).unwrap(), manifest);
+        let mut too_many = files;
+        too_many.push(ManifestEntry { name: "overflow.bin".into(), size: 0, hash: [0; 32] });
+        assert!(Manifest::new(too_many).is_err());
     }
 
     #[tokio::test]

@@ -17,6 +17,7 @@ public final class SharedInbox {
     private final ContentResolver resolver;
     private final File inbox;
     private final SharedPreferences records;
+    private final DirectJournal directJournal;
     interface PublicationProgress {void update(String phase,long done,long total);}
     private PublicationProgress progress;
     private void report(String phase,long current,long total){if(progress!=null)progress.update(phase,Math.min(total,current),total);}
@@ -28,13 +29,14 @@ public final class SharedInbox {
         this.context=context.getApplicationContext();resolver=context.getContentResolver();
         inbox=new File(root,"received");
         records=context.getSharedPreferences("published-inbox-v1",Context.MODE_PRIVATE);
+        directJournal=new DirectJournal(this.context,records);
     }
-    DirectReceive directReceive(String session,long size,PublicationProgress progress){
+    ReceiveDestination directReceive(String session,long size,int count,PublicationProgress progress){
         if(Build.VERSION.SDK_INT<29||!records.getString("destination","").isEmpty())return null;
-        return new DirectReceive(context,records,session,size,progress);
+        return count==1?new DirectReceive(context,directJournal,session,size,progress):new DirectBatchReceive(context,directJournal,session,size,count,progress);
     }
-    boolean hasInterruptedDirect(){return DirectReceive.hasPending(records);}
-    String recoverInterruptedDirect()throws Exception{return DirectReceive.recover(context,records);}
+    boolean hasInterruptedDirect(){return DirectReceive.hasPending(directJournal);}
+    String recoverInterruptedDirect()throws Exception{return DirectReceive.recover(context,directJournal);}
     String destinationLabel(){String value=records.getString("destination","");return value.isEmpty()?"Automatic: Downloads, Pictures and Videos / SendNear":"Custom folder: "+Uri.parse(value).getLastPathSegment();}
     synchronized void setDestination(Uri tree,int flags)throws Exception{
         if(tree==null){if(!records.edit().remove("destination").commit())throw new IOException("Cannot reset destination");return;}
@@ -59,7 +61,7 @@ public final class SharedInbox {
     }
     private String relativeParent(String key){int first=key.indexOf('/'),last=key.lastIndexOf('/');return last>first?key.substring(first+1,last+1):"";}
     java.util.ArrayList<File> pendingFiles(){java.util.ArrayList<File> result=new java.util.ArrayList<>();try{collect(inbox.getCanonicalFile(),result,0);}catch(IOException ignored){}return result;}
-    private void collect(File dir,java.util.ArrayList<File> files,int depth){if(depth>17||files.size()>=100)return;File[] children=dir.listFiles();if(children==null)return;for(File child:children){if(files.size()>=100)break;try{if(child.isDirectory()){if(child.getCanonicalFile().equals(child.getAbsoluteFile()))collect(child,files,depth+1);}else{key(child);files.add(child);}}catch(Exception ignored){}}}
+    private void collect(File dir,java.util.ArrayList<File> files,int depth){if(depth>17||files.size()>=128)return;File[] children=dir.listFiles();if(children==null)return;for(File child:children){if(files.size()>=128)break;try{if(child.isDirectory()){if(child.getCanonicalFile().equals(child.getAbsoluteFile()))collect(child,files,depth+1);}else{key(child);files.add(child);}}catch(Exception ignored){}}}
     private static byte[] digest(InputStream in,long size)throws Exception {
         if(in==null)throw new IOException("Cannot read saved file");
         try(InputStream stream=in){return ExactPublication.copy(stream,null,size,null);}
@@ -78,22 +80,37 @@ public final class SharedInbox {
     java.util.ArrayList<JSONObject> history(){
         java.util.ArrayList<JSONObject> rows=new java.util.ArrayList<>();
         for(java.util.Map.Entry<String,?> entry:records.getAll().entrySet()){
-            if(DirectReceive.isPendingKey(entry.getKey())||entry.getKey().startsWith("publication:")||!(entry.getValue() instanceof String))continue;
+            if(DirectJournal.directKey(entry.getKey())||entry.getKey().startsWith("publication:")||!(entry.getValue() instanceof String))continue;
             try{JSONObject row=new JSONObject((String)entry.getValue());
                 if(!row.has("name")||!row.has("bytes")||!row.has("uri"))continue;
                 if(!records.getBoolean("hidden:"+entry.getKey(),false)){row.put("historyKey",entry.getKey());rows.add(row);}
             }catch(Exception ignored){}
         }
+        for(java.util.Map.Entry<String,String> entry:directJournal.visibleHistory().entrySet()){
+            try{JSONObject row=new JSONObject(entry.getValue());
+                if(!row.has("name")||!row.has("bytes")||!row.has("uri"))continue;
+                row.put("historyKey",entry.getKey());rows.add(row);
+            }catch(JSONException invalid){android.util.Log.w("SendNear","Invalid direct history record",invalid);}
+        }
         rows.sort((a,b)->Long.compare(b.optLong("date"),a.optLong("date")));return rows;
     }
     synchronized void hide(JSONObject row)throws IOException{
         String key=row.optString("historyKey");
+        if(DirectJournal.directKey(key)){
+            if(!directJournal.contains(key)||!directJournal.edit().putString("hidden:"+key,"true").commit())throw new IOException("Cannot update direct history");
+            return;
+        }
         if(key.isEmpty()||!records.contains(key)||!records.edit().putBoolean("hidden:"+key,true).commit())throw new IOException("Cannot update history");
     }
     synchronized void clearHistory()throws IOException{
         SharedPreferences.Editor edit=records.edit();
-        for(JSONObject row:history())edit.putBoolean("hidden:"+row.optString("historyKey"),true);
-        if(!edit.commit())throw new IOException("Cannot clear history");
+        DirectJournal.Editor directEdit=directJournal.edit();
+        for(JSONObject row:history()){
+            String key=row.optString("historyKey");
+            if(DirectJournal.directKey(key))directEdit.putString("hidden:"+key,"true");
+            else edit.putBoolean("hidden:"+key,true);
+        }
+        if(!directEdit.commit()||!edit.commit())throw new IOException("Cannot clear history");
     }
     void openFolder(String folder)throws Exception{
         String path=folder==null?"Download/SendNear/":folder;
@@ -237,6 +254,34 @@ public final class SharedInbox {
         }
         if(saved!=files.length())return "Received and verified "+files.length()+" file(s); saved "+saved+". Private copies retained. Open History to save remaining files. "+(error==null?"":error);
         return "Received "+saved+" file(s) · saved to phone";
+        }finally{progress=null;}
+    }
+    /** Publish only the native receiver's completed manifest receipts. Never scan
+     * the inbox or export cancelled/failed rows as part of this operation. */
+    synchronized java.util.Set<Integer> publishGranular(JSONObject result,PublicationProgress callback)throws Exception{
+        JSONArray receipts=result.getJSONArray("verified_files");
+        if(receipts.length()!=result.getInt("completed")||receipts.length()>128)throw new IOException("Incomplete verified receipt list");
+        java.util.LinkedHashMap<Integer,File> sources=new java.util.LinkedHashMap<>();
+        java.util.Set<String> paths=new java.util.HashSet<>();
+        File root=inbox.getCanonicalFile();
+        for(int i=0;i<receipts.length();i++){
+            JSONObject receipt=receipts.getJSONObject(i);
+            int index=receipt.getInt("index");long size=receipt.getLong("size");
+            String name=SelectionExtras.safe(receipt.getString("name")),relative=receipt.getString("relative");
+            String[] parts=relative.split("/",-1);
+            if(index<0||index>=128||size<0||size>SelectionImport.MAX||parts.length!=2||!parts[0].matches("[0-9a-f]{32}")||!parts[1].equals(name)||name.startsWith(".")||sources.containsKey(index)||!paths.add(relative))throw new IOException("Invalid verified receipt");
+            File file=new File(root,relative);
+            if(!file.getCanonicalFile().equals(file)||!key(file).equals(relative)||file.length()!=size)throw new IOException("Verified private file changed");
+            sources.put(index,file);
+        }
+        java.util.Set<Integer> saved=new java.util.LinkedHashSet<>();
+        progress=callback;
+        try{
+            for(java.util.Map.Entry<Integer,File> source:sources.entrySet()){
+                try{publish(source.getValue());saved.add(source.getKey());}
+                catch(Exception e){android.util.Log.w("SendNear","Verified file retained for manual publication",e);}
+            }
+            return saved;
         }finally{progress=null;}
     }
     static boolean isApk(JSONObject row) {

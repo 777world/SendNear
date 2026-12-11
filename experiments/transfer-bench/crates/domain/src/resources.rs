@@ -1,6 +1,12 @@
 //! Pure bounded streaming resource policy. No OS or transport dependencies.
 const KIB: usize = 1024;
 pub const MAX_BLOCK: usize = 1024 * KIB;
+/// Maximum small payloads awaiting verified acknowledgement.
+pub const SMALL_FILE_WINDOW: usize = 4;
+/// Maximum Android destination allocation group, within the pending record ceiling.
+pub const ANDROID_ALLOCATION_GROUP: usize = 4;
+/// Minimum file size for consolidated descriptor readback.
+pub const LARGE_READBACK_MIN: u64 = 256 * 1024 * 1024;
 const MIN_BLOCK: usize = 64 * KIB;
 #[derive(Debug, Clone, Copy)]
 pub struct StreamPolicy {
@@ -24,7 +30,10 @@ impl StreamPolicy {
             current: ceiling,
             slow: 0,
             fast: 0,
-            adaptive: true,
+            // Network time for a large block is not a measure of memory
+            // pressure. Keep the already bounded allocation productive.
+            // Parallel transfers retain the existing smaller ceiling.
+            adaptive: size < LARGE_READBACK_MIN,
         }
     }
     /// Fixed-size policy for matched private benchmarks.
@@ -85,8 +94,20 @@ mod tests {
         );
     }
     #[test]
+    fn large_network_blocks_do_not_shrink_due_to_normal_wire_latency() {
+        for parallel in [false,true] {
+            let mut p=StreamPolicy::new(1024*1024*1024,parallel);
+            let ceiling=p.ceiling();
+            for _ in 0..2048 {
+                p.observe(p.block(),Duration::from_millis(53));
+                assert_eq!(p.block(),ceiling);
+            }
+            assert!(ceiling <= if parallel {MAX_BLOCK/2}else{MAX_BLOCK});
+        }
+    }
+    #[test]
     fn sustained_pressure_and_recovery_are_bounded() {
-        let mut p = StreamPolicy::new(u64::MAX, false);
+        let mut p = StreamPolicy::new(128 * 1024 * 1024, false);
         for _ in 0..12 {
             p.observe(p.block(), Duration::from_millis(30));
         }
@@ -94,11 +115,11 @@ mod tests {
         for _ in 0..32 {
             p.observe(p.block(), Duration::from_millis(1));
         }
-        assert_eq!(p.block(), MAX_BLOCK);
+        assert_eq!(p.block(), MAX_BLOCK / 2);
         for _ in 0..30 {
             p.observe(1, Duration::from_secs(1));
         }
-        assert_eq!(p.block(), MAX_BLOCK);
+        assert_eq!(p.block(), MAX_BLOCK / 2);
         let mut p = StreamPolicy::fixed(123);
         for _ in 0..20 {
             p.observe(123, Duration::from_secs(1));
