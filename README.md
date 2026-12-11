@@ -9,14 +9,14 @@
 <p align="center">Free, open-source file sharing between Windows and Android. No cloud account required.</p>
 
 <p align="center">
-  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Setup-0.4.2.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/windows.svg"><img src="docs/visuals/buttons/windows-light.svg" alt="Download Windows installer" width="224" height="48"></picture></a>
-  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Android.apk"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/android-new.svg"><img src="docs/visuals/buttons/android-new-light.svg" alt="Download APK for newer Android phones" width="224" height="48"></picture></a>
-  <a href="https://github.com/777world/SendNear/releases/download/v0.4.2/SendNear-Android.apk"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/android-old.svg"><img src="docs/visuals/buttons/android-old-light.svg" alt="Download APK for older 64-bit Android phones" width="224" height="48"></picture></a>
+  <a href="https://github.com/777world/SendNear/releases/download/v0.4.3/SendNear-Setup-0.4.3-UNSIGNED.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/windows.svg"><img src="docs/visuals/buttons/windows-light.svg" alt="Download Windows installer" width="224" height="48"></picture></a>
+  <a href="https://github.com/777world/SendNear/releases/download/v0.4.3/SendNear-Android.apk"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/android-new.svg"><img src="docs/visuals/buttons/android-new-light.svg" alt="Download APK for newer Android phones" width="224" height="48"></picture></a>
+  <a href="https://github.com/777world/SendNear/releases/download/v0.4.3/SendNear-Android-8-9-64bit.apk"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals/buttons/android-old.svg"><img src="docs/visuals/buttons/android-old-light.svg" alt="Download APK for older 64-bit Android phones" width="224" height="48"></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/777world/SendNear/releases/tag/v0.4.2">Release v0.4.2</a> &middot;
-  <a href="https://github.com/777world/SendNear/releases/tag/v0.4.2">Checksums</a> &middot;
+  <a href="https://github.com/777world/SendNear/releases/tag/v0.4.3">Release v0.4.3</a> &middot;
+  <a href="https://github.com/777world/SendNear/releases/download/v0.4.3/SHA256SUMS.txt">Checksums</a> &middot;
   <a href="SECURITY.md">Security</a> &middot;
   <a href="https://www.paypal.com/paypalme/aceevisuals">Support development</a>
 </p>
@@ -27,17 +27,17 @@
 
 | Platform | Version | Requirements |
 | --- | --- | --- |
-| Windows | 0.4.2 | x64 |
-| Android — newer phones | 0.11.1 | Android 10 or later, 64-bit |
-| Android — older phones | 0.11.1 | Android 8 or 9, 64-bit |
+| Windows | 0.4.3 | Windows 10/11 x64 |
+| Android — newer phones | 0.12.0 | Android 10 or later, 64-bit |
+| Android — older phones | 0.12.0 | Android 8 or 9, 64-bit |
 
 Both Android buttons download the same officially signed APK (ARM64 and x86-64). Android 7 and earlier and 32-bit devices are not supported. Older-device compatibility is based on the build configuration, not completed physical-device testing.
 
 The Windows installer is unsigned; Windows may display a publisher or SmartScreen warning. The Android APK uses the existing SendNear release certificate.
 
-## Next release: Windows 0.4.3 / Android 0.12.0
+## Latest release: Windows 0.4.3 / Android 0.12.0
 
-RC32 is the current release candidate. Download links above continue to point to the published release until the new artifacts are signed and approved.
+Released December 11, 2026. Android uses the original official signing certificate; the Windows installer is unsigned. Both Android downloads contain identical signed bytes.
 
 ### Two receive modes
 
@@ -69,7 +69,7 @@ In a separate same-PC 1 GiB test, Fast Mode averaged 11.796 s versus 15.950 s fo
 
 ### Release validation
 
-Physical transfers in both directions passed on QA builds. Android public Downloads saving matched all three destination hashes; Windows destination acceptance passed three isolated 18-file trials, with 51 completed file hashes and three cancelled files excluded. RC32 GUI and isolated installer lifecycle checks passed within their documented scope. Production signatures, upgrade acceptance and remaining security/recovery tests are release gates.
+Physical transfers in both directions passed on QA builds. Android public Downloads saving matched all three destination hashes; Windows destination acceptance passed three isolated 18-file trials, with 51 completed file hashes and three cancelled files excluded. RC32 GUI and isolated installer lifecycle checks passed within their documented scope. The Android signature and candidate bytes were verified; Windows Authenticode, production upgrade acceptance and full crash/recovery and storage-fault tests remain outstanding. The public distribution is not a claim of completed production certification.
 
 [Physical acceptance](docs/RC31-PUBLIC-PUBLICATION-VERIFICATION.md) · [Windows destination tests](docs/RC32-WINDOWS-DESTINATION-VERIFICATION.md) · [RC32 audit](docs/RC32-RELEASE-HARDENING.md)
 
@@ -88,7 +88,7 @@ Physical transfers in both directions passed on QA builds. Android public Downlo
 - **Windows:** redesigned Transfer Center, simultaneous send/receive, two-recipient sending, pause/resume, folder recovery and per-file retry. Updated installer and uninstaller with verified cleanup.
 - **Android:** refined Send and Receive screens, received-file forwarding, centered clickable branding, About and privacy details, and branded notifications. Single-file checkpoint receiving and two-recipient sending are implemented.
 - **Branding:** approved monochrome vector artwork, matching launcher and executable icons, and centralized dark palette with integrity checks.
-- **Release:** Windows 0.4.2 and signed Android 0.11.1 published together, replacing the previous preview.
+- **Previous versions:** Windows 0.4.2 and Android 0.11.1; superseded by 0.4.3 / 0.12.0.
 
 ## Verification
 
