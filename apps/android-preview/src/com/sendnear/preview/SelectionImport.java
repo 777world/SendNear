@@ -21,7 +21,7 @@ public final class SelectionImport {
     static String grant(JSONObject item){return item.optString("grant",item.optString("uri"));}
     static void release(Context c,JSONObject item){if(item.has("uri")){try{c.getContentResolver().releasePersistableUriPermission(Uri.parse(grant(item)),android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}}else{String path=item.optString("path");if(!path.isEmpty())new File(path).delete();}}
     static ArrayList<JSONObject> references(Context c,List<Uri> uris,int existing,long total)throws Exception{
-        if(uris.isEmpty()||existing+uris.size()>32)throw new IOException("Select 1-32 files");
+        if(uris.isEmpty()||existing+uris.size()>128)throw new IOException("Select 1-128 files");
         ArrayList<JSONObject> result=new ArrayList<>();ArrayList<Uri> newGrants=new ArrayList<>();boolean ok=false;
         try{for(Uri uri:uris){
             if(!"content".equals(uri.getScheme()))throw new IOException("Invalid document");
@@ -57,7 +57,7 @@ public final class SelectionImport {
                 String relative=prefix+"/"+SelectionExtras.safe(name);
                 if(relative.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>512||!names.add(relative.toLowerCase(Locale.ROOT)))throw new IOException("Invalid or duplicate relative path");
                 if(android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)){enumerate(c,tree,child,relative,existing,total,nodes,visited,names,result,depth+1,skipped);continue;}
-                if(existing+result.size()>=32)throw new IOException("Folder exceeds the 32-file batch limit");
+                if(existing+result.size()>=128)throw new IOException("Folder exceeds the 128-file batch limit");
                 long size=cur.isNull(3)?-1:cur.getLong(3);if(size<0||size>MAX-total[0])throw new IOException("Unknown or excessive folder file size");
                 total[0]+=size;result.add(new JSONObject().put("uri",android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,child).toString()).put("grant",tree.toString()).put("name",relative).put("size",size));
             }
@@ -93,7 +93,7 @@ public final class SelectionImport {
         }return result;
     }
     public static ArrayList<JSONObject> stage(Context c,List<Uri> uris,int existing,long total)throws Exception {
-        if(uris.isEmpty()||existing+uris.size()>32)throw new IOException("Select 1–32 files");
+        if(uris.isEmpty()||existing+uris.size()>128)throw new IOException("Select 1–128 files");
         ArrayList<JSONObject> added=new ArrayList<>();ArrayList<File> staged=new ArrayList<>();
         boolean success=false;
         try{

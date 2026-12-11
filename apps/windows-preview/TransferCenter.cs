@@ -25,6 +25,7 @@ public sealed partial class MainWindow
         internal required TextBlock Title,Detail,Metrics;
         internal required ProgressBar Progress;
         internal required Button Cancel,Pause;
+        internal required FileProgressPane FilePane;
         internal readonly TransferEstimate Estimate=new();
     }
 
@@ -81,6 +82,7 @@ public sealed partial class MainWindow
             recovery.HorizontalAlignment=HorizontalAlignment.Left;recovery.IsEnabled=!busy&&!string.IsNullOrEmpty(peer);
             ToolTipService.SetToolTip(recovery,"Single-file recovery between compatible paired devices. Folder recovery is Windows-only.");
             Add(recovery);
+            Add(GranularPanel());
         }
         var host=new StackPanel{Spacing=10};centerHost=host;Add(host);
         if(centerSection=="Received"){_ = LoadHistoryPage(host);return;}
@@ -88,6 +90,7 @@ public sealed partial class MainWindow
     }
     private async Task RefreshTransferCenter(bool force=false)
     {
+        _=RefreshGranular();
         var host=centerHost;var section=centerSection;
         if(page!="History"||host==null||section=="Received"||!AppWindow.IsVisible||centerLoading||(!force&&Environment.TickCount64<centerNext))return;
         centerLoading=true;centerNext=Environment.TickCount64+(section=="Live"?750:2000);
@@ -100,7 +103,7 @@ public sealed partial class MainWindow
             if(section=="History")req["limit"]=50;
             var data=await Task.Run(()=>Request(req));
             if(page!="History"||centerHost!=host||centerSection!=section)return;
-            if(section=="Live"){UpdateLiveCards(host,data["transfers"]?.AsArray()??new JsonArray());return;}
+            if(section=="Live"){var transfers=data["transfers"]?.AsArray()??new JsonArray();UpdateLiveCards(host,transfers);await RefreshFileProgress(host,transfers);return;}
             string signature=data.ToJsonString()+"|"+busy+"|"+files.Count+"|"+selectedDeviceId;
             if(signature==centerSignature)return;
             centerSignature=signature;host.Children.Clear();
@@ -132,7 +135,8 @@ public sealed partial class MainWindow
                 AutomationProperties.SetName(cancel,"Cancel transfer "+ShortId(id));AutomationProperties.SetName(pause,"Pause transfer "+ShortId(id));
                 actions.Children.Add(pause);actions.Children.Add(cancel);
                 panel.Children.Add(title);panel.Children.Add(detail);panel.Children.Add(bar);panel.Children.Add(metrics);panel.Children.Add(actions);
-                var card=new LiveTransferCard{Surface=CenterSurface(panel),Title=title,Detail=detail,Metrics=metrics,Progress=bar,Cancel=cancel,Pause=pause};
+                var filePane=CreateFileProgressPane();panel.Children.Add(filePane.Surface);
+                var card=new LiveTransferCard{Surface=CenterSurface(panel),Title=title,Detail=detail,Metrics=metrics,Progress=bar,Cancel=cancel,Pause=pause,FilePane=filePane};
                 liveCards[id]=card;host.Children.Add(card.Surface);
             }
         }
@@ -160,6 +164,7 @@ public sealed partial class MainWindow
             card.Metrics.Text=string.Join(" · ",info);card.Metrics.Visibility=info.Count==0?Visibility.Collapsed:Visibility.Visible;
             card.Cancel.IsEnabled=Flag(row,"can_cancel");card.Pause.IsEnabled=Flag(row,"can_pause");
             card.Pause.Visibility=Flag(row,"can_pause")||Flag(row,"pause_requested")?Visibility.Visible:Visibility.Collapsed;
+            card.FilePane.Surface.Visibility=Flag(row,"file_tracking_available")?Visibility.Visible:Visibility.Collapsed;
         }
     }
     private async Task CenterAction(string op,string id,string response)

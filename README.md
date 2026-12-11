@@ -35,6 +35,45 @@ Both Android buttons download the same officially signed APK (ARM64 and x86-64).
 
 The Windows installer is unsigned; Windows may display a publisher or SmartScreen warning. The Android APK uses the existing SendNear release certificate.
 
+## Next release: Windows 0.4.3 / Android 0.12.0
+
+RC32 is the current release candidate. Download links above continue to point to the published release until the new artifacts are signed and approved.
+
+### Two receive modes
+
+| Mode | Storage behavior | Best for |
+| --- | --- | --- |
+| **Fast Mode** (default for new profiles) | Encrypted transport, mandatory BLAKE3 and exact length; normal OS writeback | Ordinary single-file transfers |
+| **Regular Mode** | Explicit storage synchronization and full readback verification | Extra storage durability |
+
+The receiver chooses the mode. Fast Mode does not provide the same power-loss durability as Regular Mode. Batch transfers, checkpoint recovery and unsupported destination providers keep strict verification.
+
+### Individual file controls (Preview)
+
+Review an exact incoming manifest, then track, pause, resume or cancel individual files independently. Windows and Android support the preview send/receive path, with verified destination saving. Current limits include flat file selections, bounded independent lanes and incomplete crash-recovery coverage. Existing folder and normal transfer paths remain available.
+
+### Measured performance
+
+Physical Windows-to-Android Wi-Fi test, 100 files of 1 MiB each, two trials per app:
+
+| Tested version | Trial 1 | Trial 2 | Mean |
+| --- | ---: | ---: | ---: |
+| SendNear RC11 | 9.440 s | 8.963 s | **9.202 s** |
+| LocalSend 1.19.0 | 10.692 s | 11.249 s | 10.970 s |
+
+**16.1% shorter observed batch completion time** for SendNear in this specific test. All 400 outputs matched independent SHA-256 checks. Timers used different discovery/preparation boundaries and included manual approval; this is not a controlled throughput comparison or a claim of universal superiority.
+
+In a separate same-PC 1 GiB test, Fast Mode averaged 11.796 s versus 15.950 s for Regular Mode (26.0% shorter completion time, three alternating trials, all six hashes matched). On physical Android, Fast and Regular native receive times were 52.520 s and 57.134 s respectively (single trials). These are mode comparisons, not matched LocalSend results.
+
+[Batch comparison methodology](docs/PERFORMANCE-RC11.md) · [Mode benchmark](docs/PERFORMANCE-RC19.md) · [Physical Fast Mode](docs/PERFORMANCE-RC20-PHYSICAL.md)
+
+### Release validation
+
+Physical transfers in both directions passed on QA builds. Android public Downloads saving matched all three destination hashes; Windows destination acceptance passed three isolated 18-file trials, with 51 completed file hashes and three cancelled files excluded. RC32 GUI and isolated installer lifecycle checks passed within their documented scope. Production signatures, upgrade acceptance and remaining security/recovery tests are release gates.
+
+[Physical acceptance](docs/RC31-PUBLIC-PUBLICATION-VERIFICATION.md) · [Windows destination tests](docs/RC32-WINDOWS-DESTINATION-VERIFICATION.md) · [RC32 audit](docs/RC32-RELEASE-HARDENING.md)
+
+
 ## What SendNear does
 
 - Direct local-network transfers with nearby discovery, QR authorization and manual connection options.

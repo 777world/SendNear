@@ -231,6 +231,7 @@ async fn connect(
     let (c, _, expected) = app::tls_for(root, remote)?;
     let mut stream = tokio::time::timeout(Duration::from_secs(8), async {
         let s = TcpStream::connect(addr).await?;
+        s.set_nodelay(true)?;
         let mut s = tokio_rustls::TlsConnector::from(Arc::new(c))
             .connect(ServerName::try_from("localhost")?, s)
             .await?;
@@ -266,6 +267,7 @@ async fn listen(
         let trial = tokio::time::timeout_at(
             deadline.min(tokio::time::Instant::now() + Duration::from_secs(4)),
             async {
+                socket.set_nodelay(true)?;
                 let mut s = acceptor.accept(socket).await?;
                 let info = s.get_ref().1;
                 if info.alpn_protocol() != Some(app::ALPN)
@@ -436,6 +438,7 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
         }
         "offer_accept" => {
             let v = &req["offer"];
+            if v.get("granular").is_some(){return Err("Granular offer requires exact manifest approval".into())}
             let remote = cert(field(v, "card")?)?;
             let sender = app::fingerprint(&remote);
             let session = field(v, "session")?;
@@ -460,7 +463,8 @@ pub(super) async fn execute(root: &Path, req: &Value) -> Result<Value> {
             let a: SocketAddr = field(v, "address")?.parse()?;
             let local_addr = local_endpoint(field(v, "address")?)?;
             let _progress = super::progress::start(bytes);
-            let transfer = json!({"op":"receive","approved_count":count,"approved_bytes":bytes,"receive_dir":req["receive_dir"]});
+            let durability=crate::domain::durability::ReceiveDurability::from_local_choice(req["receive_durability"].as_str());
+            let transfer = json!({"op":"receive","approved_count":count,"approved_bytes":bytes,"receive_dir":req["receive_dir"],"receive_durability":durability.as_str()});
             tokio::time::timeout(transfer_budget(bytes), async {
                 match field(v, "mode")? {
                     "listen" => {

@@ -15,13 +15,15 @@ pub(crate) fn envelope(result: Result<Value>) -> String {
 
 pub(crate) fn request(root: &Path, raw: &str) -> String {
     let result = (|| -> Result<Value> {
-        let req = Request::parse(raw)?;
         if root.as_os_str().len() > crate::config::MAX_ROOT_BYTES
             || !root.is_absolute()
             || !root.is_dir()
         {
             return Err("invalid application directory".into());
         }
+        #[cfg(any(windows,target_os="android"))]
+        if let Some(result)=super::granular_bridge::dispatch(root,raw){return Ok(json!({"ok":true,"data":result?}));}
+        let req = Request::parse(raw)?;
         if let Some(result) = req.local_control(root) {
             return Ok(json!({"ok":true,"data":result?}));
         }

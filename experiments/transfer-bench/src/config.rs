@@ -1,7 +1,7 @@
 //! Native engine configuration. Protocol limits remain fixed in the domain.
 use std::{env, time::Duration};
 
-pub(crate) const MAX_REQUEST_BYTES: usize = 32_768;
+pub(crate) const MAX_REQUEST_BYTES: usize = 1_048_576;
 pub(crate) const MAX_ROOT_BYTES: usize = 4_096;
 pub(crate) const DEFAULT_CONTROL_PORT: u16 = 45_843;
 

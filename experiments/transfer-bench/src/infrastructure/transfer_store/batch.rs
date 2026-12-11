@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{io::Read, path::Path, time::Duration};
 
 const MAX_BATCHES: i64 = 16;
-const MAX_FILES: usize = 16;
+const MAX_FILES: usize = sendnear_domain::manifest::MAX_FILES;
 const MAX_ATTEMPTS: i64 = 4;
 
 pub(crate) struct Binding {

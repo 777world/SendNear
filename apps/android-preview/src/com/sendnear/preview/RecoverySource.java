@@ -24,7 +24,7 @@ final class RecoverySource implements AutoCloseable {
         catch(ErrnoException e){if(e.errno==OsConstants.ENOENT)return null;throw new IOException("Cannot inspect private recovery storage",e);}
     }
     private static boolean regular(StructStat s){return s!=null&&OsConstants.S_ISREG(s.st_mode)&&s.st_uid==Process.myUid()&&s.st_nlink==1&&(s.st_mode&077)==0;}
-    private static InputStream selectedInput(Context context,JSONObject selected)throws Exception{
+    static InputStream selectedInput(Context context,JSONObject selected)throws Exception{
         if(selected.has("uri")){
             Uri uri=Uri.parse(selected.getString("uri"));
             if(!"content".equals(uri.getScheme())||!SelectionImport.hasGrant(context,Uri.parse(SelectionImport.grant(selected))))throw new IOException("Document permission expired; select it again.");

@@ -37,7 +37,7 @@ internal static class ReceivePublication {
         }).ToArray();
         // Reject an unexpected object anywhere in the batch before moving even
         // one item. A directory move must not publish unverified siblings.
-        if(entries.Length==0||entries.Length>32)throw new IOException("Invalid verified batch size");
+        if(entries.Length==0||entries.Length>128)throw new IOException("Invalid verified batch size");
         var expectedFiles=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var expectedDirs=new HashSet<string>(StringComparer.OrdinalIgnoreCase){batch};
         foreach(var item in entries){

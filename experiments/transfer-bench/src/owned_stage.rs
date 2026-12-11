@@ -78,6 +78,12 @@ fn set_info(file:&File,class:i32,buffer:*mut std::ffi::c_void,len:u32)->std::io:
     }else{Ok(())}
 }
 #[cfg(windows)]
+pub(super) fn delete_handle(file:&File)->Result<()> {
+    let mut delete=1u8;
+    set_info(file,4,(&mut delete as *mut u8).cast(),1)?;
+    Ok(())
+}
+#[cfg(windows)]
 pub(super) fn rename_handle(file:&File,dest:&Path)->Result<()> {
     use std::{mem::{offset_of,size_of},os::windows::ffi::OsStrExt};
     #[repr(C)]

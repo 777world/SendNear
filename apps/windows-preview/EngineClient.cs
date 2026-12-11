@@ -9,7 +9,7 @@ namespace SendNear.Preview;
 /// <summary>Native engine adapter; presentation owns no unmanaged calls.</summary>
 internal sealed class EngineClient
 {
-    private const int ResponseCapacity = 65536;
+    private const int ResponseCapacity = 1048576;
     private readonly string root;
 
     internal EngineClient(string root)

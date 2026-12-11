@@ -1,6 +1,7 @@
 //! Scoped per-attempt progress and cancellation. Legacy ABI is single-session only.
 use super::Result;
 use crate::domain::progress::{Phase, Progress};
+use sendnear_domain::batch::{BatchProgress, FileEvent};
 use sendnear_domain::transfer::{Direction, TransferId};
 use std::{
     future::Future,
@@ -28,6 +29,8 @@ struct Active {
     offer: Option<OfferBinding>,
     status: Status,
     progress: Progress,
+    files: Option<BatchProgress>,
+    files_invalid: bool,
     legacy: bool,
     recovery: Option<TransferId>,
     reconnects: u8,
@@ -41,6 +44,22 @@ struct Active {
     stream_next: Option<tokio::time::Instant>,
 }
 static ACTIVE: Mutex<Vec<Active>> = Mutex::new(Vec::new());
+#[cfg(any(windows,target_os="android"))]
+static GRANULAR:Mutex<bool>=Mutex::new(false);
+fn granular_busy()->bool{
+    #[cfg(any(windows,target_os="android"))]
+    {GRANULAR.lock().map(|v|*v).unwrap_or(true)}
+    #[cfg(not(any(windows,target_os="android")))]
+    {false}
+}
+#[cfg(any(windows,target_os="android"))]
+pub(super) struct GranularGuard;
+#[cfg(any(windows,target_os="android"))]
+impl GranularGuard{
+    pub(super) fn acquire()->Result<Self>{let active=ACTIVE.lock().map_err(|_|"Transfer lease unavailable")?;let mut g=GRANULAR.lock().map_err(|_|"Transfer lease unavailable")?;if !active.is_empty()||*g{return Err("Another transfer is active".into())}*g=true;Ok(Self)}
+}
+#[cfg(any(windows,target_os="android"))]
+impl Drop for GranularGuard{fn drop(&mut self){if let Ok(mut g)=GRANULAR.lock(){*g=false;}}}
 tokio::task_local! {static CURRENT:TransferId;}
 pub(super) async fn scope<F: Future>(id: TransferId, future: F) -> F::Output {
     CURRENT.scope(id, future).await
@@ -66,7 +85,7 @@ impl CancelGuard {
     ) -> Result<Self> {
         let root = canonical_root(root)?;
         let mut active = ACTIVE.lock().map_err(|_| "Transfer lease unavailable")?;
-        if !active.is_empty() {
+        if !active.is_empty() || granular_busy() {
             return Err("Another transfer is active".into());
         }
         active.push(Active {
@@ -76,6 +95,8 @@ impl CancelGuard {
             offer,
             status: Status::Running,
             progress: Progress::idle(),
+            files: None,
+            files_invalid: false,
             legacy: true,
             recovery: None,
             reconnects: 0,
@@ -118,7 +139,7 @@ impl CancelGuard {
     ) -> Result<(Self, Self)> {
         let root = canonical_root(root)?;
         let mut active = ACTIVE.lock().map_err(|_| "Transfer lease unavailable")?;
-        if !active.is_empty() || a == b || ab.peer == bb.peer || ab.session == bb.session {
+        if !active.is_empty() || granular_busy() || a == b || ab.peer == bb.peer || ab.session == bb.session {
             return Err("Parallel admission rejected".into());
         }
         for (id, offer, direction) in [(&a, ab, ad), (&b, bb, bd)] {
@@ -129,6 +150,8 @@ impl CancelGuard {
                 offer: Some(offer),
                 status: Status::Running,
                 progress: Progress::idle(),
+            files: None,
+            files_invalid: false,
                 legacy: false,
                 recovery: None,
                 reconnects: 0,
@@ -352,9 +375,62 @@ pub(super) async fn pace_stream(bytes: usize) {
         tokio::time::sleep_until(end).await;
     }
 }
+pub(super) fn track_manifest(manifest: &sendnear_domain::manifest::Manifest) {
+    let _ = CURRENT.try_with(|id| {
+        if let Ok(mut active) = ACTIVE.lock()
+            && let Some(a) = active.iter_mut().find(|a| &a.id == id)
+        {
+            a.files = Some(BatchProgress::new(manifest));
+        }
+    });
+}
+pub(super) fn file_event(index: usize, event: FileEvent) {
+    let _ = CURRENT.try_with(|id| {
+        if let Ok(mut active) = ACTIVE.lock()
+            && let Some(a) = active.iter_mut().find(|a| &a.id == id)
+            && let Some(files) = &mut a.files
+        {
+            // Invalid telemetry fails closed at the read boundary; it never
+            // changes wire, publication, or cancellation semantics.
+            if files.valid() && files.apply(index, event).is_err() {
+                a.files_invalid = true;
+            }
+        }
+    });
+}
+pub(super) fn file_advance(index: usize, bytes: u64) {
+    let _ = CURRENT.try_with(|id| {
+        if let Ok(mut active) = ACTIVE.lock()
+            && let Some(a) = active.iter_mut().find(|a| &a.id == id)
+        {
+            a.progress.advance(bytes);
+            if let Some(files) = &mut a.files
+                && files.valid() && files.apply(index, FileEvent::Payload(bytes)).is_err()
+            {
+                a.files_invalid = true;
+            }
+        }
+    });
+}
+pub(super) fn file_list(root: &Path, id: &TransferId, offset: usize, limit: usize) -> Result<serde_json::Value> {
+    let root = canonical_root(root)?;
+    let active = ACTIVE.lock().map_err(|_| "Transfer lease unavailable")?;
+    let a = active.iter().find(|a| a.root == root && &a.id == id)
+        .ok_or("Transfer is no longer active")?;
+    if a.files_invalid { return Err("File progress unavailable".into()); }
+    let Some(batch) = &a.files else {
+        return Ok(serde_json::json!({"id":id.as_str(),"total":0,"offset":offset,"files":[],"individual_controls":false}));
+    };
+    let files = batch.files();
+    let rows: Vec<_> = files.iter().enumerate().skip(offset).take(limit)
+        .map(|(i,f)| serde_json::json!({"index":i,"name":f.name,"size":f.size,"payload_bytes":f.payload_bytes,
+            "verification_bytes":f.verification_bytes,"state":f.phase.as_str()})).collect();
+    Ok(serde_json::json!({"id":id.as_str(),"total":files.len(),"offset":offset,"files":rows,"individual_controls":false}))
+}
 fn row(a: &Active) -> serde_json::Value {
     let [phase, done, total] = a.progress.snapshot();
     serde_json::json!({"id":a.id.as_str(),"direction":a.direction.as_str(),"phase":phase,"completed_bytes":done,"total_bytes":total,
+        "file_count":a.files.as_ref().map_or(0,|f|f.files().len()),"file_tracking_available":a.files.is_some()&&!a.files_invalid,
         "cancel_requested":a.status==Status::Cancelled,"can_cancel":a.status==Status::Running,
         "recovery_id":a.recovery.as_ref().map(TransferId::as_str),"pause_requested":a.status==Status::PauseRequested,"can_pause":a.recovery.is_some()&&a.status==Status::Running,
         "reconnects":a.reconnects,"reconnecting":a.reconnecting,

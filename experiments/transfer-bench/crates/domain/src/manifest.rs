@@ -1,7 +1,7 @@
 //! File-transfer rules, independent of JSON, networking and storage.
 use std::fmt;
 
-pub const MAX_FILES: usize = 32;
+pub const MAX_FILES: usize = 128;
 pub const MAX_FILE: u64 = 64 * 1024 * 1024 * 1024;
 pub const MAX_TOTAL: u64 = 64 * 1024 * 1024 * 1024;
 

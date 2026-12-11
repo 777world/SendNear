@@ -214,15 +214,18 @@ public sealed partial class MainWindow : Window
     private bool QuickEligible(JsonObject offer)=>visible&&peer!=""&&peer==quickPeer&&offer["sender"]?.GetValue<string>()==peer&&offer["bytes"]?.GetValue<long>() is long n&&n>=0&&n<=1073741824L;
     private bool receivingTransfer;
     private string transferPeer="";
+    private string ReceiveDurability=>"fast_transfer"==Pref("receive-durability","fast_transfer")?"fast_transfer":"secure_storage";
     private async Task ReceiveOffer(JsonObject offer,bool quick,bool qrAuto=false){
+        string durability=ReceiveDurability;
         string key=offer["session"]!.GetValue<string>(),name=offer["name"]!.GetValue<string>();feedback?.Cancel("incoming",key);JsonObject? result=null;string[]? published=null;
         transferCancelable=true;receivingTransfer=true;transferPeer=name;cancelRequested=false;await Work(()=>{var dir=ReceiveDirectory;Directory.CreateDirectory(dir);
             if((File.GetAttributes(dir)&System.IO.FileAttributes.ReparsePoint)!=0)throw new IOException("Receive folder is a link");
             var drive=new DriveInfo(Path.GetPathRoot(dir)!);long bytes=offer["bytes"]!.GetValue<long>();
             if(bytes<0||bytes>Math.Max(0,drive.AvailableFreeSpace-128L*1024*1024))throw new IOException("Not enough free storage");
-            result=Request(new(){["op"]="offer_accept",["offer"]=offer.DeepClone(),["receive_dir"]=dir,["quick"]=quick,["qr_auto"]=qrAuto});
+            result=Request(new(){["op"]="offer_accept",["offer"]=offer.DeepClone(),["receive_dir"]=dir,["quick"]=quick,["qr_auto"]=qrAuto,["receive_durability"]=durability});
             published=ReceivePublication.Publish(result["directory"]!.GetValue<string>(),dir,result["files"]!.AsArray().Select(x=>x!.GetValue<string>()),RecordPublished);
-            return "Received "+published.Length+" file(s) - saved to "+dir;
+            string appliedMode=result["storage_verification"]?.GetValue<string>()=="fast_transfer"?"Fast Mode":"Regular Mode";
+            return "Received "+published.Length+" file(s) - "+appliedMode+" - saved to "+dir;
         });
         transferCancelable=false;CancelButton.Visibility=Visibility.Collapsed;if(result==null||published==null){FeedbackEvent("failed",key,cancelRequested?"Transfer cancelled":result==null?"Receive failed":"Receive publication incomplete",name+" - "+Status.Text);return;}
         string folder=ReceiveDirectory;var names=published.Select(x=>Path.GetFileName(x)).ToArray();var actions=new List<(string Label,string Kind,string Value)>();
@@ -1235,7 +1238,69 @@ public sealed partial class MainWindow : Window
         listen=new ToggleSwitch{Header="Connection role",OnContent="Listen on this device",OffContent="Connect to other device",IsOn=listener,IsEnabled=!busy};Add(listen);
         Add(Text("One device listens on its own IP; the other connects to that address.",12));
     }
-    private void Render(){centerHost=null;transition?.Stop();if(transitionView!=null){transitionView.Opacity=1;transitionView.RenderTransform=null;}transition=null;transitionView=null;homeSignalUpdate=null;receiveState=null;receiveHint=null;discoveryHeading=null;Body.Children.Clear();group=null;deviceRows=null;address=null;listen=null;PageTitle.Text=L(page=="History"?"Transfers":page);SelectionSummary.Text=page=="Send"&&files.Count>0?files.Count+" selected":page=="Receive"?L(quickPeer!=""&&quickPeer==peer?"Trusted quick receive":"Approval required"):"";DestinationSurface.Visibility=page=="Send"?Visibility.Visible:Visibility.Collapsed;RailState.Text=busy?"Preparing…":"";RailPercent.Text="";RailProgress.Visibility=Visibility.Collapsed;UpdateTransferRail();foreach(Button b in Nav.Children){string tag=b.Tag as string??(string)b.Content;b.Tag=tag;b.Content=L(tag=="Activity"?"Transfers":tag);bool active=tag==(page=="History"?"Activity":page);b.Background=Tone(active?"accentSoft":"raised");b.Foreground=Tone(active?"accent":"ink");b.BorderBrush=Tone("line");b.IsEnabled=!busy||receivingTransfer||tag=="Activity";AutomationProperties.SetItemStatus(b,active?L("Selected"):"");}AutomationProperties.SetItemStatus(SettingsButton,page=="Settings"?L("Selected"):"");SettingsButton.Background=Tone(page=="Settings"?"accentSoft":"raised");SettingsButton.Foreground=Tone(page=="Settings"?"accent":"ink");SettingsButton.IsEnabled=!busy||receivingTransfer;UpdateWorkspaceLayout();UpdateBodyWidth();if(busy){TransferPanel.Visibility=page=="History"&&centerSection=="Live"?Visibility.Collapsed:Visibility.Visible;Status.Visibility=page=="History"||!receivingTransfer?Visibility.Visible:Visibility.Collapsed;}ReceiveActions.Visibility=page=="Receive"?Visibility.Visible:Visibility.Collapsed;ReceivedHistoryButton.IsEnabled=DeviceInfoButton.IsEnabled=!busy;BuildDock();
+    private bool homeModeEffectPending;
+    private void SelectReceiveMode(bool fast){
+        if(busy||offerDialog||pickerOpen)return;
+        string value=fast?"fast_transfer":"secure_storage";
+        if(value==ReceiveDurability)return;
+        try{SetPref("receive-durability",value);homeModeEffectPending=page=="Receive";Render();}
+        catch(Exception ex){Status.Text="Could not save transfer preference: "+ex.Message;}
+    }
+    private FrameworkElement ReceiveModeIcon(bool fast,SolidColorBrush ink){
+        var canvas=new Canvas{Width=24,Height=24,IsHitTestVisible=false};
+        void Stroke(params double[] xy){
+            var path=new Microsoft.UI.Xaml.Shapes.Polyline{Stroke=ink,StrokeThickness=1.8,StrokeLineJoin=PenLineJoin.Round,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round};
+            for(int i=0;i<xy.Length;i+=2)path.Points.Add(new Windows.Foundation.Point(xy[i],xy[i+1]));
+            canvas.Children.Add(path);
+        }
+        if(fast)Stroke(13,2,4,13,11,13,10,22,20,10,13,10,13,2);
+        else{Stroke(12,3,20,6,19,14,16,18,12,21,8,18,5,14,4,6,12,3);Stroke(8,12,11,15,16,9);}
+        return new Viewbox{Width=15,Height=15,Child=canvas,IsHitTestVisible=false};
+    }
+    private void PlayHomeModeEffect(FrameworkElement view,bool fast){
+        if(!Motion||busy)return;
+        int ms=fast?150:260;bool quiet=AnimationStyle=="Minimal"||AnimationStyle=="Fade";
+        var t=new CompositeTransform();view.RenderTransform=t;view.RenderTransformOrigin=new Windows.Foundation.Point(.5,.5);
+        var story=new Microsoft.UI.Xaml.Media.Animation.Storyboard();
+        void Track(DependencyObject target,string prop,params (double At,double Value)[] points){
+            var anim=new Microsoft.UI.Xaml.Media.Animation.DoubleAnimationUsingKeyFrames{Duration=new Duration(TimeSpan.FromMilliseconds(ms)),EnableDependentAnimation=true};
+            foreach(var point in points)anim.KeyFrames.Add(new Microsoft.UI.Xaml.Media.Animation.EasingDoubleKeyFrame{KeyTime=Microsoft.UI.Xaml.Media.Animation.KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms*point.At)),Value=point.Value,EasingFunction=new Microsoft.UI.Xaml.Media.Animation.CubicEase{EasingMode=Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut}});
+            Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(anim,target);Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(anim,prop);story.Children.Add(anim);
+        }
+        Track(view,"Opacity",(0,fast?.74:.88),(1,1));
+        if(!quiet){
+            if(fast)Track(t,"TranslateX",(0,-4),(1,0));
+            else{Track(t,"ScaleX",(0,.94),(1,1));Track(t,"ScaleY",(0,.94),(1,1));}
+        }
+        void Reset(){view.Opacity=1;view.RenderTransform=null;}
+        story.Completed+=(s,e)=>Reset();view.Unloaded+=(s,e)=>{story.Stop();Reset();};story.Begin();
+    }
+    private FrameworkElement HomeReceiveMode(){
+        bool fast=ReceiveDurability=="fast_transfer",effect=homeModeEffectPending;homeModeEffectPending=false;
+        var section=new StackPanel{Spacing=4,MaxWidth=232,HorizontalAlignment=HorizontalAlignment.Stretch};
+        var label=Text("Receive mode",11,true);label.TextAlignment=TextAlignment.Center;section.Children.Add(label);
+        var segments=new Grid{ColumnSpacing=2,Padding=new Thickness(2)};
+        segments.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        segments.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        for(int i=0;i<2;i++){
+            bool choice=i==0,active=choice==fast;
+            string name=choice?"Fast Mode":"Regular Mode";var ink=Tone(active?"accent":"secondary");
+            var b=Button(name,(s,e)=>SelectReceiveMode(choice));
+            b.Background=Tone(active?"accentSoft":"sunken");b.Foreground=ink;
+            b.BorderThickness=new Thickness(0);b.Padding=new Thickness(5,5,5,5);
+            b.MinHeight=32;b.MinWidth=0;b.CornerRadius=new CornerRadius(15);
+            var content=new StackPanel{Orientation=Orientation.Horizontal,Spacing=4,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
+            content.Children.Add(ReceiveModeIcon(choice,ink));var caption=Text(name,12,true);caption.Foreground=ink;content.Children.Add(caption);b.Content=content;
+            b.IsEnabled=!busy&&!offerDialog&&!pickerOpen;
+            AutomationProperties.SetName(b,"Home "+name);
+            AutomationProperties.SetItemStatus(b,active?"Selected":"Not selected");
+            if(active&&effect){RoutedEventHandler? loaded=null;loaded=(s,e)=>{b.Loaded-=loaded;PlayHomeModeEffect(b,choice);};b.Loaded+=loaded;}
+            Grid.SetColumn(b,i);segments.Children.Add(b);
+        }
+        section.Children.Add(new Border{Background=Tone("sunken"),BorderBrush=Tone("line"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(19),Child=segments});
+        return section;
+    }
+    private void Render(){if(page!="History"||centerSection!="Live")GranularLeave();centerHost=null;transition?.Stop();if(transitionView!=null){transitionView.Opacity=1;transitionView.RenderTransform=null;}transition=null;transitionView=null;homeSignalUpdate=null;receiveState=null;receiveHint=null;discoveryHeading=null;Body.Children.Clear();group=null;deviceRows=null;address=null;listen=null;PageTitle.Text=L(page=="History"?"Transfers":page);SelectionSummary.Text=page=="Send"&&files.Count>0?files.Count+" selected":page=="Receive"?L(quickPeer!=""&&quickPeer==peer?"Trusted quick receive":"Approval required"):"";DestinationSurface.Visibility=page=="Send"?Visibility.Visible:Visibility.Collapsed;RailState.Text=busy?"Preparing…":"";RailPercent.Text="";RailProgress.Visibility=Visibility.Collapsed;UpdateTransferRail();foreach(Button b in Nav.Children){string tag=b.Tag as string??(string)b.Content;b.Tag=tag;b.Content=L(tag=="Activity"?"Transfers":tag);bool active=tag==(page=="History"?"Activity":page);b.Background=Tone(active?"accentSoft":"raised");b.Foreground=Tone(active?"accent":"ink");b.BorderBrush=Tone("line");b.IsEnabled=!busy||receivingTransfer||tag=="Activity";AutomationProperties.SetItemStatus(b,active?L("Selected"):"");}AutomationProperties.SetItemStatus(SettingsButton,page=="Settings"?L("Selected"):"");SettingsButton.Background=Tone(page=="Settings"?"accentSoft":"raised");SettingsButton.Foreground=Tone(page=="Settings"?"accent":"ink");SettingsButton.IsEnabled=!busy||receivingTransfer;UpdateWorkspaceLayout();UpdateBodyWidth();if(busy){TransferPanel.Visibility=page=="History"&&centerSection=="Live"?Visibility.Collapsed:Visibility.Visible;Status.Visibility=page=="History"||!receivingTransfer?Visibility.Visible:Visibility.Collapsed;}ReceiveActions.Visibility=page=="Receive"?Visibility.Visible:Visibility.Collapsed;ReceivedHistoryButton.IsEnabled=DeviceInfoButton.IsEnabled=!busy;BuildDock();
         if(page=="Send"){
             if(files.Count==0){
                 var stage=new Grid{MinHeight=Math.Max(340,StageScroll.ActualHeight-48),AllowDrop=true};SizeChangedEventHandler resize=(sender,args)=>{if(stage.IsLoaded)stage.MinHeight=Math.Max(340,args.NewSize.Height-48);};stage.Loaded+=(sender,args)=>{stage.MinHeight=Math.Max(340,StageScroll.ActualHeight-48);StageScroll.SizeChanged+=resize;};stage.Unloaded+=(sender,args)=>StageScroll.SizeChanged-=resize;var dashed=new Microsoft.UI.Xaml.Shapes.Rectangle{Stroke=Tone("line"),StrokeThickness=1,RadiusX=12,RadiusY=12,StrokeDashArray=new DoubleCollection{5,5}};stage.Children.Add(dashed);
@@ -1246,13 +1311,14 @@ public sealed partial class MainWindow : Window
                 center.Children.Add(SelectionActions());
 
                 stage.Children.Add(center);stage.DragOver+=(s,e)=>{if(!busy&&e.DataView.Contains(StandardDataFormats.StorageItems)){e.AcceptedOperation=DataPackageOperation.Copy;dashed.Stroke=Tone("accent");}};stage.DragLeave+=(s,e)=>dashed.Stroke=Tone("line");
-                stage.Drop+=async(s,e)=>{var def=e.GetDeferral();try{if(busy)return;var items=await e.DataView.GetStorageItemsAsync();if(items.Any(item=>item is not StorageFile)){Status.Text="Folder selection is not supported yet. Choose individual files.";return;}var added=items.OfType<StorageFile>().Where(item=>!files.Any(f=>string.Equals(f.Path,item.Path,StringComparison.OrdinalIgnoreCase))).DistinctBy(item=>item.Path,StringComparer.OrdinalIgnoreCase).ToArray();if(files.Count+added.Length>32){Status.Text="Select up to 32 files per batch. No files were added.";return;}foreach(var item in added)files.Add((item.Path,item.Name));Render();}catch(Exception ex){Status.Text=ex.Message;}finally{def.Complete();}};Add(stage);
+                stage.Drop+=async(s,e)=>{var def=e.GetDeferral();try{if(busy)return;var items=await e.DataView.GetStorageItemsAsync();if(items.Any(item=>item is not StorageFile)){Status.Text="Folder selection is not supported yet. Choose individual files.";return;}var added=items.OfType<StorageFile>().Where(item=>!files.Any(f=>string.Equals(f.Path,item.Path,StringComparison.OrdinalIgnoreCase))).DistinctBy(item=>item.Path,StringComparer.OrdinalIgnoreCase).ToArray();if(files.Count+added.Length>128){Status.Text="Select up to 128 files per batch. No files were added.";return;}foreach(var item in added)files.Add((item.Path,item.Name));Render();}catch(Exception ex){Status.Text=ex.Message;}finally{def.Complete();}};Add(stage);
             }else{
                 BeginCard();
                 Add(Text(files.Count==1?"1 file selected":files.Count+" files selected",18,true));
                 Add(SelectionActions(true));
                 var two=Button("Send to two devices",async(s,e)=>await SendToTwoDevices());
                 two.HorizontalAlignment=HorizontalAlignment.Left;Add(two);
+                var granular=Button("Send with individual controls · Preview",async(s,e)=>await StartGranularSend());granular.IsEnabled=!busy&&files.Count>0;Add(granular);
                 foreach(var f in files.ToArray()){Add(new Border{Height=1,Background=Tone("line")});Add(FileRow(f));}
                 EndCard();
             }
@@ -1268,6 +1334,7 @@ public sealed partial class MainWindow : Window
             var who=Text(alias,32,true);who.TextAlignment=TextAlignment.Center;who.FontFamily=new FontFamily("ms-appx:///Assets/Fonts/SpaceGrotesk.ttf#Space Grotesk");identity.Children.Add(who);
             receiveState=Text("",14,true);receiveState.TextAlignment=TextAlignment.Center;identity.Children.Add(receiveState);
             receiveHint=Text("",13);receiveHint.TextAlignment=TextAlignment.Center;identity.Children.Add(receiveHint);UpdateReceiveState();
+            identity.Children.Add(HomeReceiveMode());
             var actions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8,HorizontalAlignment=HorizontalAlignment.Center};StageScroll.SizeChanged+=ResizeActions;
             void ResizeActions(object sender,SizeChangedEventArgs e)=>actions.Orientation=e.NewSize.Width<392?Orientation.Vertical:Orientation.Horizontal;
             actions.Orientation=StageScroll.ActualWidth<392?Orientation.Vertical:Orientation.Horizontal;
@@ -1292,7 +1359,13 @@ public sealed partial class MainWindow : Window
             var lang=new ComboBox{Header=L("Language"),ItemsSource=new[]{"English","Français"},SelectedIndex=language=="fr"?1:0,HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!busy};lang.SelectionChanged+=(s,e)=>{string value=lang.SelectedIndex==1?"fr":"en";if(value==language)return;SetPref("language",value);language=value;Render();};Add(lang);
             EndCard();}
             else if(settingsPage=="Receiving"){
-            SettingsSection("Receiving");Add(Text("Save received files to",14,true));Add(Text(ReceiveDirectory,13));Add(Button("Choose receive folder",async(s,e)=>await ChooseReceiveFolder()));Add(Button("Reset receive folder",(s,e)=>{try{receiveLocations.Add(ReceiveDirectory);SetPref("receive-locations",System.Text.Json.JsonSerializer.Serialize(receiveLocations));SetPref("receive-folder","");receiveOverride="";Render();}catch(Exception ex){Status.Text=ex.Message;}}));
+            SettingsSection("Receiving");
+            var durability=new ComboBox{Header="Transfer mode",ItemsSource=new[]{"Fast Mode","Regular Mode"},SelectedIndex=ReceiveDurability=="fast_transfer"?0:1,HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!busy};
+            durability.SelectionChanged+=(s,e)=>{if(durability.SelectedIndex>=0)SelectReceiveMode(durability.SelectedIndex==0);};
+            Add(durability);
+            Add(Text(ReceiveDurability=="fast_transfer"?"Encrypted and stream-verified. Normal storage writeback; no full disk readback. A sudden power loss may affect saved data.":"Encrypted, synchronized to storage and read back in full for verification.",12));
+            Add(Text("Fast Mode applies to ordinary single files. Batches, folders and recovery use Regular Mode.",12));
+            Add(Text("Save received files to",14,true));Add(Text(ReceiveDirectory,13));Add(Button("Choose receive folder",async(s,e)=>await ChooseReceiveFolder()));Add(Button("Reset receive folder",(s,e)=>{try{receiveLocations.Add(ReceiveDirectory);SetPref("receive-locations",System.Text.Json.JsonSerializer.Serialize(receiveLocations));SetPref("receive-folder","");receiveOverride="";Render();}catch(Exception ex){Status.Text=ex.Message;}}));
             Add(Button(quickPeer==""?"Enable trusted quick receive":"Disable trusted quick receive",async(s,e)=>await ToggleQuickReceive()));Add(Text(quickPeer!=""&&quickPeer==peer?"Quick receive enabled for the verified device only.":"Explicit approval is required.",12));
             EndCard();}
             else if(settingsPage=="Device & trust"){
@@ -1306,7 +1379,7 @@ public sealed partial class MainWindow : Window
             else if(settingsPage=="Desktop integration")AddIntegrationSettings();
             else if(settingsPage=="Privacy"){SettingsSection("Privacy");Add(Button("Privacy and security",async(s,e)=>{if(offerDialog||busy)return;offerDialog=true;try{await ShowStyled(new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Privacy and security",Content=Text("SendNear discovers devices on the attached local network. Files are encrypted in transit and verified before publication. Favorites do not grant trust. Quick receive is restricted to an explicitly verified certificate. No cloud account is required."),CloseButtonText="Done"});}finally{offerDialog=false;}}));EndCard();}
             else if(settingsPage=="Connection"){SettingsSection("Connection");Add(Button("Network port: "+controlPort,async(s,e)=>await ChangePort()));Add(Button("Connection diagnostics",async(s,e)=>await Diagnostics()));Add(Button("Retry visibility",async(s,e)=>await Refresh()));Add(Button("Connect manually",async(s,e)=>await ManualAddress()));
-            EndCard();Add(Text("Transfers use your local network. Up to 32 files and 64 GiB per batch, subject to available storage.",13));}
+            EndCard();Add(Text("Transfers use your local network. Up to 128 files and 64 GiB per batch, subject to available storage.",13));}
         }
     }
     private async Task Diagnostics(){await Work(()=>{var local=Request(new(){["op"]="local_addresses"})["addresses"]!.AsArray();var found=Request(new(){["op"]="nearby"})["devices"]!.AsArray();nearby=found;return "Local IPv4 routes: "+local.Count+"; nearby devices: "+found.Count+". "+(!visible?"Visibility is off. Enable it to receive.":!presenceReady?"Visibility was not confirmed. Retry visibility.":local.Count==0?"Connect both devices to the same local network.":found.Count==0?"Open SendNear on the other device on the same network; check isolation or VPN, then scan or connect manually.":"Discovery is working; identity and transfer connectivity are verified on send.");});}
@@ -1333,7 +1406,7 @@ public sealed partial class MainWindow : Window
     }
     private void AddSelectedFiles(IEnumerable<StorageFile> items){
         var added=items.Where(f=>!files.Any(x=>string.Equals(x.Path,f.Path,StringComparison.OrdinalIgnoreCase))).DistinctBy(f=>f.Path,StringComparer.OrdinalIgnoreCase).ToArray();
-        if(files.Count+added.Length>32)throw new IOException("Select up to 32 files per batch");
+        if(files.Count+added.Length>128)throw new IOException("Select up to 128 files per batch");
         const long limit=64L*1024*1024*1024;long total=files.Sum(f=>new FileInfo(f.Path).Length);
         foreach(var f in added){long size=new FileInfo(f.Path).Length;if(size>limit-total)throw new IOException("Transfer exceeds 64 GiB");total+=size;}
         foreach(var f in added)files.Add((f.Path,f.Name));Status.Text=files.Count+" files selected";Render();
@@ -1343,16 +1416,16 @@ public sealed partial class MainWindow : Window
             var data=Clipboard.GetContent();
             if(data.Contains(StandardDataFormats.StorageItems)){var items=await data.GetStorageItemsAsync();if(items.Any(x=>x is not StorageFile))throw new IOException("Use Folder to add folders");AddSelectedFiles(items.OfType<StorageFile>());return;}
             if(!data.Contains(StandardDataFormats.Text))throw new IOException("Clipboard has no supported file or text");
-            string value=await data.GetTextAsync();byte[] bytes=Encoding.UTF8.GetBytes(value);if(bytes.Length==0||bytes.Length>1024*1024||files.Count>=32)throw new IOException("Paste text up to 1 MiB, maximum 32 files");
+            string value=await data.GetTextAsync();byte[] bytes=Encoding.UTF8.GetBytes(value);if(bytes.Length==0||bytes.Length>1024*1024||files.Count>=128)throw new IOException("Paste text up to 1 MiB, maximum 128 files");
             if(files.Sum(f=>new FileInfo(f.Path).Length)>64L*1024*1024*1024-bytes.Length)throw new IOException("Transfer exceeds 64 GiB");
             string name="Text-"+Guid.NewGuid().ToString("N")[..8]+".txt",path=Path.Combine(root,name);await File.WriteAllBytesAsync(path,bytes);ownedTextFiles.Add(path);files.Add((path,name));Status.Text="Clipboard text added";Render();
         }catch(Exception ex){Status.Text=ex.Message;}finally{pickerOpen=false;}
     }
     private async void PickFolder(object s,RoutedEventArgs e){
         if(busy||pickerOpen||offerDialog)return;pickerOpen=true;try{
-            if(files.Count>=32)throw new IOException("Maximum 32 files");
+            if(files.Count>=128)throw new IOException("Maximum 128 files");
             var picker=new FolderPicker();WinRT.Interop.InitializeWithWindow.Initialize(picker,WinRT.Interop.WindowNative.GetWindowHandle(this));picker.FileTypeFilter.Add("*");var folder=await picker.PickSingleFolderAsync();if(folder==null)return;
-            long total=files.Sum(f=>new FileInfo(f.Path).Length);int available=32-files.Count;
+            long total=files.Sum(f=>new FileInfo(f.Path).Length);int available=128-files.Count;
             await Work(()=>{
                 var added=new List<(string Path,string Name)>();var names=new HashSet<string>(files.Select(f=>f.Name),StringComparer.OrdinalIgnoreCase);int skipped=0,visited=0;
                 void Walk(string dir,string relative,int depth){
@@ -1362,7 +1435,7 @@ public sealed partial class MainWindow : Window
                         var name=relative+"/"+Path.GetFileName(item);
                         if(Encoding.UTF8.GetByteCount(name)>512||Encoding.UTF8.GetByteCount(Path.GetFileName(item))>180)throw new IOException("Folder path exceeds the transfer limit");
                         if((attr&System.IO.FileAttributes.Directory)!=0){Walk(item,name,depth+1);continue;}
-                        if(added.Count>=available)throw new IOException("Folder exceeds the 32-file batch limit");
+                        if(added.Count>=available)throw new IOException("Folder exceeds the 128-file batch limit");
                         if(!names.Add(name))throw new IOException("Conflicting file paths in selection");
                         long bytes=new FileInfo(item).Length;if(bytes>64L*1024*1024*1024-total)throw new IOException("Transfer exceeds 64 GiB");total+=bytes;added.Add((item,name));
                     }
@@ -1397,11 +1470,11 @@ public sealed partial class MainWindow : Window
     private async void PickMedia(object s,RoutedEventArgs e)=>await PickFiles(true);
     private async Task PickFiles(bool media){if(busy||pickerOpen)return;pickerOpen=true;SaveForm();try{
         var picker=new FileOpenPicker();WinRT.Interop.InitializeWithWindow.Initialize(picker,WinRT.Interop.WindowNative.GetWindowHandle(this));foreach(var ext in media?new[]{".jpg",".jpeg",".png",".webp",".heic",".gif",".mp4",".mkv",".mov",".webm",".avi"}:new[]{"*"})picker.FileTypeFilter.Add(ext);var picked=await picker.PickMultipleFilesAsync();
-        var added=picked.Where(file=>!files.Any(f=>string.Equals(f.Path,file.Path,StringComparison.OrdinalIgnoreCase))).DistinctBy(file=>file.Path,StringComparer.OrdinalIgnoreCase).ToArray();if(files.Count+added.Length>32){Status.Text="Select up to 32 files per batch. No files were added.";return;}foreach(var file in added)files.Add((file.Path,file.Name));Status.Text=files.Count+" files selected";Render();
+        var added=picked.Where(file=>!files.Any(f=>string.Equals(f.Path,file.Path,StringComparison.OrdinalIgnoreCase))).DistinctBy(file=>file.Path,StringComparer.OrdinalIgnoreCase).ToArray();if(files.Count+added.Length>128){Status.Text="Select up to 128 files per batch. No files were added.";return;}foreach(var file in added)files.Add((file.Path,file.Name));Status.Text=files.Count+" files selected";Render();
     }catch(Exception ex){Status.Text="Error: "+ex.Message;}finally{pickerOpen=false;}}
-    private async void AddText(object s,RoutedEventArgs e){if(busy||offerDialog||pickerOpen)return;offerDialog=true;try{SaveForm();var input=new TextBox{AcceptsReturn=true,PlaceholderText="Text or link"};var content=new StackPanel{Spacing=8};content.Children.Add(input);content.Children.Add(Button("Paste clipboard",async(s,e)=>{try{var clip=Clipboard.GetContent();if(!clip.Contains(StandardDataFormats.Text)){Status.Text="Clipboard does not contain text.";return;}var value=await clip.GetTextAsync();if(Encoding.UTF8.GetByteCount(value)>1024*1024){Status.Text="Clipboard text exceeds 1 MiB.";return;}input.Text=value;}catch(Exception ex){Status.Text="Clipboard unavailable: "+ex.Message;}}));var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Add text",Content=content,PrimaryButtonText="Add",CloseButtonText="Cancel"};if(await ShowStyled(dialog)!=ContentDialogResult.Primary)return;if(files.Count>=32){Status.Text="Maximum 32 files";return;}if(string.IsNullOrEmpty(input.Text)||Encoding.UTF8.GetByteCount(input.Text)>1024*1024){Status.Text="Enter text up to 1 MiB.";return;}string name="Text-"+Guid.NewGuid().ToString("N")[..8]+".txt";string path=Path.Combine(root,name);await File.WriteAllTextAsync(path,input.Text);ownedTextFiles.Add(path);files.Add((path,name));Render();}catch(Exception ex){Status.Text="Error: "+ex.Message;}finally{offerDialog=false;}}
+    private async void AddText(object s,RoutedEventArgs e){if(busy||offerDialog||pickerOpen)return;offerDialog=true;try{SaveForm();var input=new TextBox{AcceptsReturn=true,PlaceholderText="Text or link"};var content=new StackPanel{Spacing=8};content.Children.Add(input);content.Children.Add(Button("Paste clipboard",async(s,e)=>{try{var clip=Clipboard.GetContent();if(!clip.Contains(StandardDataFormats.Text)){Status.Text="Clipboard does not contain text.";return;}var value=await clip.GetTextAsync();if(Encoding.UTF8.GetByteCount(value)>1024*1024){Status.Text="Clipboard text exceeds 1 MiB.";return;}input.Text=value;}catch(Exception ex){Status.Text="Clipboard unavailable: "+ex.Message;}}));var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Add text",Content=content,PrimaryButtonText="Add",CloseButtonText="Cancel"};if(await ShowStyled(dialog)!=ContentDialogResult.Primary)return;if(files.Count>=128){Status.Text="Maximum 128 files";return;}if(string.IsNullOrEmpty(input.Text)||Encoding.UTF8.GetByteCount(input.Text)>1024*1024){Status.Text="Enter text up to 1 MiB.";return;}string name="Text-"+Guid.NewGuid().ToString("N")[..8]+".txt";string path=Path.Combine(root,name);await File.WriteAllTextAsync(path,input.Text);ownedTextFiles.Add(path);files.Add((path,name));Render();}catch(Exception ex){Status.Text="Error: "+ex.Message;}finally{offerDialog=false;}}
     private async void Pair(object s,RoutedEventArgs e){if(busy)return;var input=new TextBox{PlaceholderText="SN1:…",TextWrapping=TextWrapping.Wrap,AcceptsReturn=true};var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Trust a device",Content=new StackPanel{Spacing=8,Children={Text("Paste the card received directly from the other device. Verify its fingerprint independently. Both devices must add each other."),input}},PrimaryButtonText="Trust",CloseButtonText="Cancel"};if(await ShowStyled(dialog)==ContentDialogResult.Primary)await Work(()=>{peer=Request(new(){["op"]="pair",["card"]=input.Text})["peer"]!.GetValue<string>();return "Trusted device added";});}
-    private async Task Transfer(bool send){SaveForm();bool manual=advanced;string target=endpoint;bool host=listener;if(manual&&target==""){Status.Text="Enter the local address and port";Render();return;}if(!send){var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Receive from trusted device?",Content="Accept one batch of up to 32 files. Existing files will not be overwritten.",PrimaryButtonText="Receive",CloseButtonText="Cancel"};if(await ShowStyled(dialog)!=ContentDialogResult.Primary){Render();return;}}
+    private async Task Transfer(bool send){SaveForm();bool manual=advanced;string target=endpoint;bool host=listener;if(manual&&target==""){Status.Text="Enter the local address and port";Render();return;}if(!send){var dialog=new ContentDialog{XamlRoot=Body.XamlRoot,RequestedTheme=Shell.ActualTheme,Title="Receive from trusted device?",Content="Accept one batch of up to 128 files. Existing files will not be overwritten.",PrimaryButtonText="Receive",CloseButtonText="Cancel"};if(await ShowStyled(dialog)!=ContentDialogResult.Primary){Render();return;}}
         var req=new JsonObject{["op"]=send?"send":"receive"};if(send){var a=new JsonArray();foreach(var f in files)a.Add(new JsonObject{["path"]=f.Path,["name"]=f.Name});req["files"]=a;}
         await Work(()=>{if(!manual){host=!send;if(host){var addresses=Request(new(){["op"]="local_addresses"})["addresses"]!.AsArray();if(addresses.Count!=1)throw new IOException("Choose a local address in Connection options.");target=addresses[0]!.GetValue<string>()+":45842";}else{var addresses=Request(new(){["op"]="discover",["role"]="send"})["addresses"]!.AsArray();if(addresses.Count==0)throw new IOException("Start receiving on your trusted device, then try again.");target=addresses[0]!.GetValue<string>();}}req["address"]=target;req["listen"]=host;var result=Request(req);if(send)files.Clear();return result["message"]!.GetValue<string>()+" · "+result["count"]+" files";});}
     private async Task Export(string source){try{var picker=new FileSavePicker();WinRT.Interop.InitializeWithWindow.Initialize(picker,WinRT.Interop.WindowNative.GetWindowHandle(this));var extension=Path.GetExtension(source);picker.FileTypeChoices.Add("File",new List<string>{string.IsNullOrEmpty(extension)?".bin":extension});picker.SuggestedFileName=Path.GetFileNameWithoutExtension(source);StorageFile target=await picker.PickSaveFileAsync();if(target!=null){await Task.Run(()=>File.Copy(source,target.Path,true));Status.Text="Copy saved";}}catch(Exception ex){Status.Text="Error: "+ex.Message;}}

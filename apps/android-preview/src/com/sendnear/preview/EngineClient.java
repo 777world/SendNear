@@ -26,7 +26,7 @@ final class EngineClient {
         return request(new JSONObject().put("op", "transfer_cancel").put("id", id), null).optBoolean("cancel_requested");
     }
 
-    JSONObject request(JSONObject request, DirectReceive destination) throws Exception {
+    JSONObject request(JSONObject request, ReceiveDestination destination) throws Exception {
         WifiManager.MulticastLock lock = null;
         try {
             String operation = request.optString("op");

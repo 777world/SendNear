@@ -26,14 +26,14 @@ public partial class App : Application
         window=new MainWindow(qaRoot);window.Activate();await Task.CompletedTask;return;
 #else
         var paths=Environment.GetCommandLineArgs().Skip(1).ToArray();
-        paths=paths.Length>1&&paths[0]=="--select"?paths.Skip(1).Take(32).ToArray():Array.Empty<string>();
+        paths=paths.Length>1&&paths[0]=="--select"?paths.Skip(1).Take(128).ToArray():Array.Empty<string>();
         instance=new Mutex(true,@"Local\"+pipeName,out bool first);
         if(!first){
             try{
                 using var client=new NamedPipeClientStream(".",pipeName,PipeDirection.Out,PipeOptions.Asynchronous);
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 await client.ConnectAsync(timeout.Token);
-                var payload=JsonSerializer.SerializeToUtf8Bytes(paths);if(payload.Length>65536)throw new IOException("Selection is too large");
+                var payload=JsonSerializer.SerializeToUtf8Bytes(paths);if(payload.Length>1048576)throw new IOException("Selection is too large");
                 await client.WriteAsync(payload,timeout.Token);
             }catch(Exception ex){MessageBox(IntPtr.Zero,"SendNear could not forward the selection: "+ex.Message,"SendNear",0x10);}
             Exit();return;
@@ -52,9 +52,9 @@ public partial class App : Application
                 await server.WaitForConnectionAsync(shutdown.Token);
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);deadline.CancelAfter(TimeSpan.FromSeconds(5));
                 using var stream=new MemoryStream();byte[] buffer=new byte[4096];int n;
-                while((n=await server.ReadAsync(buffer,deadline.Token))!=0){if(stream.Length+n>65536)throw new IOException("Selection too large");stream.Write(buffer,0,n);}
+                while((n=await server.ReadAsync(buffer,deadline.Token))!=0){if(stream.Length+n>1048576)throw new IOException("Selection too large");stream.Write(buffer,0,n);}
                 var paths=JsonSerializer.Deserialize<string[]>(stream.ToArray());
-                if(paths!=null&&paths.Length<=32)window?.DispatcherQueue.TryEnqueue(()=>window.QueueExternalSelection(paths));
+                if(paths!=null&&paths.Length<=128)window?.DispatcherQueue.TryEnqueue(()=>window.QueueExternalSelection(paths));
             }catch(OperationCanceledException){if(shutdown.IsCancellationRequested)return;}
             catch(Exception){await Task.Delay(250);}
         }

@@ -1,6 +1,6 @@
 //! Android-owned checkpoint storage. All payload/ledger and publication operations
 //! are relative to held private directory descriptors, never peer-supplied paths.
-use super::{Digest, Ledger, MAX_SLOTS, Spec};
+use super::{Digest, Ledger, MAX_SLOTS, GRANULAR_SLOTS, Spec};
 use crate::Result;
 use rustix::fs::{self, AtFlags, FlockOperation, Mode, OFlags, RenameFlags};
 use std::{
@@ -78,6 +78,9 @@ impl Recovery {
         existing: bool,
         inspect: bool,
     ) -> Result<Self> {
+        Self::open_in(root,spec,peer,existing,inspect,false).await
+    }
+    pub(super) async fn open_in(root:&Path,spec:&Spec,peer:Digest,existing:bool,inspect:bool,granular:bool)->Result<Self>{
         // Android's /data/user/0 alias is canonicalized once. All children
         // thereafter use no-follow openat against pinned directory handles.
         let root = std::fs::canonicalize(root)?;
@@ -87,7 +90,7 @@ impl Recovery {
             Mode::empty(),
         )?);
         let owner = root_fd.metadata()?.uid();
-        let parent = private_dir(&root_fd, "checkpoint-v1", owner, !existing)?;
+        let parent = private_dir(&root_fd, if granular {"checkpoint-v2"} else {"checkpoint-v1"}, owner, !existing)?;
         // Bound retained partial payloads separately from completed replay
         // tombstones. Never silently erase a user's retained recovery data.
         if !present(&parent, &spec.id)? {
@@ -109,7 +112,7 @@ impl Recovery {
                     }
                 } else {
                     count += 1;
-                    if count >= MAX_SLOTS {
+                    if count >= if granular {GRANULAR_SLOTS} else {MAX_SLOTS} {
                         return Err("Checkpoint storage slots exhausted; review retained local recovery data".into());
                     }
                 }
@@ -123,6 +126,7 @@ impl Recovery {
         }
         let exists = present(&folder, "payload.partial")?;
         let has_ledger = present(&folder, "checkpoint.bin")?;
+        if granular && !existing && (exists || has_ledger) {return Err("Granular recovery already allocated".into())}
         if existing && (!exists || !has_ledger) {
             return Err("No retained checkpoint available".into());
         }
@@ -163,6 +167,12 @@ impl Recovery {
             name: spec.name.clone(),
             owner,
         })
+    }
+    pub(super) fn discard(self)->Result<()> {
+        let expected=identity(&self.stage,self.owner)?;
+        if locked_identity(&self.folder,"payload.partial",self.owner)?!=expected{return Err("Checkpoint staging identity changed".into())}
+        fs::unlinkat(&self.folder,"payload.partial",AtFlags::empty())?;
+        self.folder.sync_all()?;Ok(())
     }
     pub(super) fn publish(&self) -> Result<()> {
         let expected = identity(&self.stage, self.owner)?;
